@@ -15,6 +15,7 @@ pub const Cache = struct {
     configs: Str = "",
     generator: Str = "",
     make_program: Str = "",
+    msvc_compiler: Str = "",
     projects: Str = "",
     llvm: Str = "",
 
@@ -32,6 +33,7 @@ pub const Cache = struct {
             if (m.eq(key, "CMAKE_CONFIGURATION_TYPES")) result.configs = value;
             if (m.eq(key, "CMAKE_GENERATOR")) result.generator = value;
             if (m.eq(key, "CMAKE_MAKE_PROGRAM")) result.make_program = value;
+            if ((m.eq(key, "CMAKE_C_COMPILER") or m.eq(key, "CMAKE_CXX_COMPILER")) and @import("msvc.zig").isDriver(value)) result.msvc_compiler = value;
             if (m.eq(key, "LLVM_ENABLE_PROJECTS")) result.projects = value;
             if (m.eq(key, "LLVM_SOURCE_DIR")) result.llvm = value;
         }
@@ -103,6 +105,7 @@ pub fn load(a: A, io: Io, binary: Str, cache: Cache) ![]m.Context {
         .binary = binary,
         .generator = try a.dupe(u8, cache.generator),
         .make_program = try a.dupe(u8, cache.make_program),
+        .msvc_compiler = try a.dupe(u8, cache.msvc_compiler),
         .projects = try a.dupe(u8, cache.projects),
         .configured = true,
     };

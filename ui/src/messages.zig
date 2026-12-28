@@ -119,7 +119,6 @@ pub const translations = .{
     .{ "恢复默认快捷键", "Reset shortcut" },
     .{ "关闭通知", "Dismiss notification" },
     .{ "点击复制", "Click to copy" },
-    .{ "已复制", "Copied" },
     .{ "复制失败", "Copy failed" },
     .{ "结束当前会话", "End current session" },
     .{ "上下拆分{s}", "Split vertically{s}" },

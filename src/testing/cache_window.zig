@@ -192,12 +192,24 @@ pub fn exercise(app: *App, comptime resize: anytype) !void {
             }
             try cwd().access(io, second ++ "/cache/zig", .{});
             try cwd().access(io, base ++ "/studio/.zide/cache/zig", .{});
-            const row = layer.output.build.scroll;
-            try input.click(s, try input.target(s, .{ .copy_output = row }));
-            try input.Clipboard.expect(layer.output.build.lines.items[row]);
-            try app.command(.cache);
+            const all = try std.mem.join(tmp, "\r\n", layer.output.build.lines.items);
+            if (layer.output.build.lines.items.len < 2) return error.MissingOutput;
+            try input.click(s, try input.target(s, .copy_output));
+            try input.Clipboard.expect(all);
+            try input.key(s, 'C', input.ctrl);
+            try input.Clipboard.expect(all);
+            try layer.output.build.log("src/main.zig:4:2: error: example diagnostic");
+            try layer.output.build.log("    ^");
         },
         12 => {
+            const last = layer.output.build.lines.items.len - 1;
+            try input.click(s, try input.target(s, .{ .jump_output = last }));
+            try input.Clipboard.expectNoWrite();
+            const doc = layer.ws.doc();
+            if (!std.mem.eql(u8, doc.name(), "main.zig") or doc.location().row != 3 or doc.location().col != 1) return error.WrongOutputLocation;
+            try app.command(.cache);
+        },
+        13 => {
             if (!idle(app)) return;
             const report = layer.cache.usage.report.?;
             if (report.global[1].size.files == 0 or report.projects[0].size.bytes <= 18000) return error.EmptyBuildCaches;

@@ -338,8 +338,7 @@ pub const Issue = struct {
     width: usize = 2,
     message: [224]u8 = undefined,
     size: usize = 0,
-    // Multi-line and long diagnostics have a separate lossless clipboard
-    // payload in Index.issue_details, independent of this single-line preview.
+    // Long or multiline diagnostics keep the original in Index.issue_details.
     details: ?struct { start: usize, end: usize } = null,
     pub fn text(self: *const Issue) []const u8 {
         return self.message[0..self.size];
@@ -370,6 +369,7 @@ pub const Index = struct {
     imports: std.ArrayList(Import) = .empty,
     issues: std.ArrayList(Issue) = .empty,
     issue_details: std.ArrayList(u8) = .empty,
+    issue_generation: u64 = 0,
     diagnostics_ready: bool = false,
     folds: @import("folding.zig") = .{},
     definitions: @import("definition_marks.zig") = .{},
@@ -382,6 +382,12 @@ pub const Index = struct {
         const issue = &self.issues.items[i];
         const span = issue.details orelse return issue.text();
         return self.issue_details.items[span.start..span.end];
+    }
+
+    pub fn clearIssues(self: *Index) void {
+        self.issues.clearRetainingCapacity();
+        self.issue_details.clearRetainingCapacity();
+        self.issue_generation +%= 1;
     }
 
     /// Keep a bounded, single-line UTF-8 preview for drawing. Only a message
@@ -418,12 +424,9 @@ pub const Index = struct {
         if (self.revision == doc.revision) return;
         try self.outline(doc);
         self.entries.clear();
-        if (doc.content.items.len <= 512 * 1024) switch (self.lang) {
-            .zig, .zon => try self.parseZig(doc),
-            .zss => try self.parseZss(doc),
-            .cmake => try self.entries.cmake(self.allocator, doc.text()),
-            else => {},
-        };
+        if (doc.content.items.len <= 512 * 1024) {
+            if (self.lang == .cmake) try self.entries.cmake(self.allocator, doc.text()) else try self.checkSyntax(doc);
+        }
         try self.folds.update(self.allocator, doc, self.lang, self.mini.items, self.imports.items);
         try self.definitions.update(self.allocator, self.lang, doc.text());
         if (self.lang == .c or self.lang == .cpp) try self.entries.native(self.allocator, &self.definitions);
@@ -437,8 +440,7 @@ pub const Index = struct {
         self.lang = if (doc.isText()) Language.detect(doc.path) else .plain;
         self.symbols.clearRetainingCapacity();
         self.imports.clearRetainingCapacity();
-        self.issues.clearRetainingCapacity();
-        self.issue_details.clearRetainingCapacity();
+        self.clearIssues();
         self.diagnostics_ready = false;
         self.mini.clearRetainingCapacity();
         self.max_columns = 0;
@@ -573,6 +575,14 @@ pub const Index = struct {
         const start = doc.startOf(row);
         try self.symbols.append(self.allocator, .{ .row = row, .start = start + t.start, .end = start + t.end, .kind = kind });
     }
+    pub fn checkSyntax(self: *Index, doc: *const Doc) !void {
+        switch (self.lang) {
+            .zig, .zon => try self.parseZig(doc),
+            .zss => try self.parseZss(doc),
+            else => {},
+        }
+    }
+
     fn parseZig(self: *Index, doc: *const Doc) !void {
         var tree = try std.zig.Ast.parse(self.allocator, doc.text(), .{ .mode = if (self.lang == .zon) .zon else .zig });
         defer tree.deinit(self.allocator);

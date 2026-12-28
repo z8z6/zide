@@ -230,8 +230,8 @@ pub fn Toasts(comptime Desktop: type) type {
                     const hot = try c.hit(b, .copy_message, c.tr("点击复制"));
                     try c.icon(rect(b.width - 65, 8, 25, 24), if (self.copy_result == true) .check_circle else .copy, 14, ui.mix(colors.sub, colors.ink, hot));
                 }
-                const title_text = if (self.copy_result) |ok| c.tr(if (ok) "已复制" else "复制失败") else if (self.message.?.failed) c.tr("错误") else c.tr(self.title);
-                try c.strong(rect(45, 9, b.width - 116, 24), title_text, 13, if (self.copy_result == true) colors.success else if (self.message.?.failed) accent else colors.ink);
+                const title_text = if (self.copy_result == false) c.tr("复制失败") else if (self.message.?.failed) c.tr("错误") else c.tr(self.title);
+                try c.strong(rect(45, 9, b.width - 116, 24), title_text, 13, if (self.message.?.failed) accent else colors.ink);
                 try c.flatTool(rect(b.width - 34, 8, 25, 24), .close, .close, c.tr("关闭通知"), false);
                 var lines: [6][]const u8 = undefined;
                 const count = Popup.wrap(self.message.?.text(), b.width - 65, 12.7, &lines);

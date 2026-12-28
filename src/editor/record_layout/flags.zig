@@ -19,7 +19,7 @@ pub const Options = struct {
 pub fn collect(a: Allocator, io: std.Io, api: *const Api, options: Options) ![]const [*:0]const u8 {
     var result: Args = .empty;
     try result.appendSlice(a, &.{ "-x", if (options.language == .c) "c" else "c++", if (options.language == .c) "-std=c17" else "-std=c++20", "-fsyntax-only", "-w", "-fno-modules", "-ferror-limit=10" });
-    const dirs = try compilation.searchDirs(a, options.root);
+    const dirs = try compilation.searchDirs(a, io, options.root);
     for (dirs) |dir| {
         const path = try std.fs.path.join(a, &.{ dir, "compile_commands.json" });
         const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;

@@ -55,6 +55,8 @@ pub const SemanticRequest = struct {
     range: ?wire.Range = null,
 };
 pub const Command = union(enum) {
+    workspace_diagnostics,
+    check_file: []const u8,
     semantic: SemanticRequest,
     hints: HintRequest,
     cancel_hints,
@@ -71,9 +73,10 @@ pub const Diagnostic = struct {
     severity: usize,
     message: []const u8,
 };
+pub const FileReport = struct { path: []const u8, items: []const Diagnostic };
 pub const Hit = navigation.Hit;
 pub const Answer = union(enum) {
-    ready: struct { database: ?[]const u8, inlay: bool, signatures: bool, semantic: Tokens.Modes },
+    ready: struct { database: ?[]const u8, inlay: bool, signatures: bool, semantic: Tokens.Modes, workspace_diagnostics: bool },
     semantic: ?Tokens.Result,
     refresh_semantic,
     // null represents a failed request. A successful empty reply covers
@@ -81,6 +84,7 @@ pub const Answer = union(enum) {
     hints: ?[]const Inlay.Hint,
     refresh_hints,
     diagnostics: []const Diagnostic,
+    project_diagnostics: []const FileReport,
     completion: []const wire.Completion,
     definition: wire.Location,
     hover: []const u8,
@@ -163,6 +167,9 @@ const Pending = struct {
     }
 };
 pub const Progress = struct {
+    checking: std.atomic.Value(bool) = .init(false),
+    workspace_failed: std.atomic.Value(bool) = .init(false),
+    incomplete: std.atomic.Value(bool) = .init(false),
     percent: std.atomic.Value(i16) = .init(-1),
     completed: std.atomic.Value(u32) = .init(0),
 };
@@ -181,6 +188,11 @@ inspection: ?struct { id: i64, target: Target, started: i64 } = null,
 inlay: bool = false,
 signatures: bool = false,
 providers: documents.Providers = .{},
+workspace_request: ?i64 = null,
+workspace_started: i64 = 0,
+workspace_requested: bool = false,
+check_started: ?i64 = null,
+last_check: []const u8 = "",
 legend: Tokens.Legend = .{},
 semantic_pending: usize = 0,
 sequence: i64 = 1,
@@ -194,6 +206,7 @@ paths: Settings.Values = .{},
 tsserver: ?[]const u8 = null,
 
 pub fn deinit(self: *Client) void {
+    self.a.free(self.last_check);
     self.legend.deinit(self.a);
     if (self.pending) |p| p.release(self.a);
     if (self.background) |p| p.result.destroy();
@@ -271,7 +284,7 @@ pub fn initialize(self: *Client, tmp: Allocator) !void {
             .declaration = .{ .linkSupport = true },
             .implementation = .{ .linkSupport = true },
             .documentLink = .{ .dynamicRegistration = false },
-            .diagnostic = .{ .dynamicRegistration = false, .relatedDocumentSupport = false },
+            .diagnostic = .{ .dynamicRegistration = false, .relatedDocumentSupport = true },
             .hover = .{ .contentFormat = .{ "markdown", "plaintext" } },
             .publishDiagnostics = .{ .versionSupport = true },
         },
@@ -315,6 +328,7 @@ fn initialized(self: *Client, tmp: Allocator, body: Value) !void {
     const msg = try Result.init(self.a);
     errdefer msg.destroy();
     msg.data = .{ .target = .{ .uid = 0, .revision = 0 }, .answer = .{ .ready = .{
+        .workspace_diagnostics = self.providers.workspace_diagnostics,
         .inlay = self.inlay,
         .signatures = self.signatures,
         .semantic = self.legend.modes,
@@ -335,6 +349,11 @@ fn close(self: *Client, tmp: Allocator, uid: u64) !void {
     try self.cancelSemantic(tmp, &self.open.items[i]);
     const doc = self.open.swapRemove(i);
     defer doc.release(self.a);
+    if (self.kind == .clangd) {
+        const path = try self.a.dupe(u8, doc.path);
+        self.a.free(self.last_check);
+        self.last_check = path;
+    }
     if (doc.diagnostic.id) |id| try self.pipe.notify(tmp, "$/cancelRequest", .{ .id = id });
     try self.pipe.notify(tmp, "textDocument/didClose", .{ .textDocument = .{ .uri = doc.uri } });
 }
@@ -575,12 +594,19 @@ fn receiveHint(self: *Client, tmp: Allocator, result: Value) !void {
 
 pub fn command(self: *Client, tmp: Allocator, cmd: Command) !void {
     switch (cmd) {
+        .workspace_diagnostics => try self.pullWorkspace(tmp),
+        .check_file => |path| try self.checkFile(tmp, path),
         .semantic => |req| try self.beginSemantic(tmp, req),
         .hints => |req| try self.beginHints(tmp, req),
         .cancel_hints => try self.cancelHints(tmp),
         .inspect => |target| try self.inspect(tmp, target),
         .cancel_inspect => try self.cancelInspection(tmp),
-        .update => |snapshot| try self.sendSnapshot(tmp, snapshot),
+        .update => |snapshot| {
+            if (self.find(check_uid)) |i| {
+                if (samePath(self.open.items[i].path, snapshot.path)) try self.endCheck(tmp);
+            }
+            try self.sendSnapshot(tmp, snapshot);
+        },
         .close => |uid| try self.close(tmp, uid),
         .cancel => try self.cancel(tmp),
         .request => |request| {
@@ -644,6 +670,7 @@ fn serverRequest(self: *Client, tmp: Allocator, id: Value, method: []const u8, p
     if (std.mem.eql(u8, method, "workspace/diagnostic/refresh")) {
         try self.pipe.send(tmp, .{ .jsonrpc = "2.0", .id = id, .result = @as(?bool, null) });
         for (self.open.items) |*doc| try self.pullDiagnostics(tmp, doc);
+        if (self.workspace_requested) try self.pullWorkspace(tmp);
         return;
     }
     if (documents.acceptRegistration(method, params))
@@ -681,6 +708,52 @@ fn serverRequest(self: *Client, tmp: Allocator, id: Value, method: []const u8, p
     try self.pipe.send(tmp, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "Method not supported" } });
 }
 
+// A document-only server sees one additional short-lived snapshot. It is
+// never a Workspace tab, does not receive editor requests and yields to a
+// real didOpen immediately. Both push and pull replies use the same path.
+const check_uid = std.math.maxInt(u64);
+
+fn checkFile(self: *Client, tmp: Allocator, path: []const u8) !void {
+    defer if (self.check_started == null) self.progress.checking.store(false, .release);
+    if (self.check_started != null) return;
+    for (self.open.items) |doc| if (samePath(doc.path, path)) return;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(self.pipe.io, path, tmp, .limited(2 << 20)) catch {
+        self.progress.incomplete.store(true, .release);
+        return;
+    };
+    if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.findScalar(u8, bytes, 0) != null) {
+        self.progress.incomplete.store(true, .release);
+        return;
+    }
+    try self.sendSnapshot(tmp, .{ .uid = check_uid, .revision = 0, .path = path, .text = bytes });
+    self.check_started = Io.Clock.awake.now(self.pipe.io).toMilliseconds();
+}
+
+fn endCheck(self: *Client, tmp: Allocator) !void {
+    try self.close(tmp, check_uid);
+    self.check_started = null;
+    self.progress.checking.store(false, .release);
+}
+
+pub fn expireCheck(self: *Client, now: i64) !void {
+    if (self.workspace_request) |id| {
+        if (now - self.workspace_started < 30000) return;
+        var tmp = std.heap.ArenaAllocator.init(self.a);
+        defer tmp.deinit();
+        try self.pipe.notify(tmp.allocator(), "$/cancelRequest", .{ .id = id });
+        self.workspace_request = null;
+        self.progress.workspace_failed.store(true, .release);
+        self.progress.checking.store(false, .release);
+        return;
+    }
+    const start = self.check_started orelse return;
+    if (now - start < 10000) return;
+    self.progress.incomplete.store(true, .release);
+    var arena = std.heap.ArenaAllocator.init(self.a);
+    defer arena.deinit();
+    try self.endCheck(arena.allocator());
+}
+
 fn diagnostics(self: *Client, tmp: Allocator, params: Value) !void {
     const uri = string(params, "uri") orelse return;
     const file = wire.decodeUri(tmp, uri) catch return;
@@ -689,15 +762,20 @@ fn diagnostics(self: *Client, tmp: Allocator, params: Value) !void {
     for (self.open.items) |doc| {
         if (!samePath(doc.path, file)) continue;
         if (number(params, "version")) |v| if (v != doc.version) return;
-        return self.publishDiagnostics(doc, list);
+        return self.publishDiagnostics(tmp, doc, list);
     }
+    // clangd clears the editor's squiggles after didClose. This is not a
+    // new analysis of the file and must not erase the project result.
+    if (list.array.items.len == 0 and samePath(self.last_check, file)) {
+        self.a.free(self.last_check);
+        self.last_check = "";
+        return;
+    }
+    // Servers can publish errors in dependencies that have never had a tab.
+    try self.projectReports(tmp, &.{.{ .file = file, .list = list }});
 }
 
-fn publishDiagnostics(self: *Client, doc: Open, list: Value) !void {
-    if (list != .array) return;
-    const msg = try Result.init(self.a);
-    errdefer msg.destroy();
-    const a = msg.alloc();
+fn parseDiagnostics(a: Allocator, list: Value) ![]const Diagnostic {
     var out: std.ArrayList(Diagnostic) = .empty;
     for (list.array.items) |issue| {
         const range = get(issue, "range") orelse continue;
@@ -705,10 +783,68 @@ fn publishDiagnostics(self: *Client, doc: Open, list: Value) !void {
         const end = wire.parsePosition(get(range, "end") orelse continue) catch start;
         const text = string(issue, "message") orelse continue;
         try out.append(a, .{ .start = start, .end = end, .severity = number(issue, "severity") orelse 1, .message = try a.dupe(u8, text) });
-        if (out.items.len >= 256) break;
     }
-    msg.data = .{ .target = .{ .uid = doc.uid, .revision = doc.revision }, .answer = .{ .diagnostics = out.items } };
+    return out.items;
+}
+
+fn publishDiagnostics(self: *Client, tmp: Allocator, doc: Open, list: Value) !void {
+    if (list != .array) return;
+    if (doc.uid == check_uid) {
+        try self.projectReports(tmp, &.{.{ .file = doc.path, .list = list }});
+        return self.endCheck(tmp);
+    }
+    const msg = try Result.init(self.a);
+    errdefer msg.destroy();
+    msg.data = .{ .target = .{ .uid = doc.uid, .revision = doc.revision }, .answer = .{ .diagnostics = try parseDiagnostics(msg.alloc(), list) } };
     try self.out.push(self.pipe.io, msg);
+}
+
+fn pullWorkspace(self: *Client, tmp: Allocator) !void {
+    if (!self.providers.workspace_diagnostics or self.workspace_request != null or self.progress.workspace_failed.load(.acquire)) return;
+    self.workspace_requested = true;
+    self.sequence += 1;
+    self.workspace_request = self.sequence;
+    self.workspace_started = Io.Clock.awake.now(self.pipe.io).toMilliseconds();
+    self.progress.checking.store(true, .release);
+    try self.pipe.request(tmp, self.sequence, "workspace/diagnostic", .{ .previousResultIds = &[_]struct { uri: []const u8, value: []const u8 }{} });
+}
+
+const RawReport = struct { file: []const u8, list: Value };
+
+/// Share one mailbox item for a whole response. Empty reports matter as
+/// much as errors: they remove stale results after an edit or a rebuild.
+fn projectReports(self: *Client, tmp: Allocator, reports: []const RawReport) !void {
+    if (reports.len == 0) return;
+    const root = try wire.decodeUri(tmp, self.root_uri);
+    const msg = try Result.init(self.a);
+    errdefer msg.destroy();
+    const a = msg.alloc();
+    var batch: std.ArrayList(FileReport) = .empty;
+    for (reports) |report| {
+        if (report.list != .array or !@import("../workspace/path.zig").contains(root, report.file)) continue;
+        try batch.append(a, .{ .path = try a.dupe(u8, report.file), .items = try parseDiagnostics(a, report.list) });
+    }
+    if (batch.items.len == 0) return msg.destroy();
+    msg.data = .{ .target = .{ .uid = 0, .revision = 0 }, .answer = .{ .project_diagnostics = batch.items } };
+    try self.out.push(self.pipe.io, msg);
+}
+
+fn receiveReports(self: *Client, tmp: Allocator, value: Value) !void {
+    var reports: std.ArrayList(RawReport) = .empty;
+    if (value == .array) {
+        for (value.array.items) |report| {
+            const uri = string(report, "uri") orelse continue;
+            const file = wire.decodeUri(tmp, uri) catch continue;
+            try reports.append(tmp, .{ .file = file, .list = get(report, "items") orelse continue });
+        }
+    } else if (value == .object) {
+        var it = value.object.iterator();
+        while (it.next()) |entry| {
+            const file = wire.decodeUri(tmp, entry.key_ptr.*) catch continue;
+            try reports.append(tmp, .{ .file = file, .list = get(entry.value_ptr.*, "items") orelse continue });
+        }
+    }
+    try self.projectReports(tmp, reports.items);
 }
 
 fn notify(self: *Client, tmp: Allocator, method: []const u8, params: Value) !void {
@@ -783,6 +919,13 @@ pub fn receive(self: *Client, frame: *transport.Frame) !void {
             if (id.integer == job.id) return self.receiveSemantic(tmp, doc, job, body);
         }
     }
+    if (self.workspace_request == id.integer) {
+        self.workspace_request = null;
+        defer self.progress.checking.store(false, .release);
+        const reports = get(get(body, "result") orelse .null, "items") orelse .null;
+        if (reports != .array) return self.progress.workspace_failed.store(true, .release);
+        return self.receiveReports(tmp, reports);
+    }
     if (self.providers.pull_diagnostics) {
         for (self.open.items) |*doc| {
             switch (doc.diagnostic.finish(id.integer, body)) {
@@ -791,7 +934,8 @@ pub fn receive(self: *Client, frame: *transport.Frame) !void {
                 .finished => {},
             }
             const report = get(body, "result") orelse return;
-            return self.publishDiagnostics(doc.*, get(report, "items") orelse return);
+            if (get(report, "relatedDocuments")) |related| try self.receiveReports(tmp, related);
+            return self.publishDiagnostics(tmp, doc.*, get(report, "items") orelse return);
         }
     }
     const pending = self.pending orelse return;
@@ -946,6 +1090,57 @@ test "language server diagnostic retry ignores stale replies and honors only bou
         try t.expectEqual(.finished, pending.finish(200, try std.json.parseFromSliceLeaky(Value, a, json, .{})));
         try t.expect(pending.id == null and pending.retries == 0);
     }
+}
+
+test "workspace diagnostics include closed files, respect root boundaries and fall back on protocol errors" {
+    const t = std.testing;
+    var files = t.tmpDir(.{});
+    defer files.cleanup();
+    const sink = try files.dir.createFile(t.io, "out.lsp", .{});
+    defer sink.close(t.io);
+    var wake = Io.Event.unset;
+    var pipe = transport.Pipe{ .a = t.allocator, .io = t.io, .wake = &wake, .child = undefined };
+    pipe.child.stdin = sink;
+    var out = Results{};
+    defer out.drain(t.io);
+    var progress = Progress{};
+    var client = Client{ .a = t.allocator, .pipe = &pipe, .out = &out, .kind = .clangd, .root_uri = "file:///E:/demo", .database = null, .progress = &progress };
+    defer client.deinit();
+    const frame = try transport.Frame.init(t.allocator);
+    defer frame.destroy();
+    const tmp = frame.alloc();
+    frame.data = try std.json.parseFromSliceLeaky(Value, tmp,
+        \\{"id":1,"result":{"capabilities":{"diagnosticProvider":{"workspaceDiagnostics":true}}}}
+    , .{});
+    try client.receive(frame);
+    const ready = out.pop(t.io).?;
+    defer ready.destroy();
+    try t.expect(ready.data.answer.ready.workspace_diagnostics);
+    try client.command(tmp, .workspace_diagnostics);
+    try t.expect(progress.checking.load(.acquire));
+    frame.data = try std.json.parseFromSliceLeaky(Value, tmp,
+        \\{"id":2,"result":{"items":[
+        \\ {"uri":"file:///E:/demo/main.cpp","items":[{"range":{"start":{"line":8,"character":2},"end":{"line":8,"character":6}},"message":"wrong type\n   ^"}]},
+        \\ {"uri":"file:///E:/demo/fixed.cpp","items":[]},
+        \\ {"uri":"file:///E:/demo-mirror/other.cpp","items":[]}
+        \\]}}
+    , .{});
+    try client.receive(frame);
+    try t.expect(!progress.checking.load(.acquire));
+    const msg = out.pop(t.io).?;
+    defer msg.destroy();
+    const reports = msg.data.answer.project_diagnostics;
+    try t.expectEqual(2, reports.len);
+    try t.expectEqual(1, reports[0].items.len);
+    try t.expectEqual(0, reports[1].items.len);
+    try t.expectEqualStrings("wrong type\n   ^", reports[0].items[0].message);
+    try t.expectEqual(8, reports[0].items[0].start.line);
+    try client.command(tmp, .workspace_diagnostics);
+    frame.data = try std.json.parseFromSliceLeaky(Value, tmp,
+        \\{"id":3,"error":{"code":-32601,"message":"not supported"}}
+    , .{});
+    try client.receive(frame);
+    try t.expect(progress.workspace_failed.load(.acquire) and !progress.checking.load(.acquire));
 }
 
 test "a bad semantic delta recovers once and leaves foreground requests alone" {

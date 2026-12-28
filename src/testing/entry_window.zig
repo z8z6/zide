@@ -16,6 +16,7 @@ var cpp_root: Str = "";
 var installed_root: Str = "";
 var nested_root: Str = "";
 var stage: usize = 0;
+var debug_phase: enum { initial, waiting, finishing } = .initial;
 var previous_start: u64 = 0;
 var next: f32 = 0;
 var limit: f32 = 60;
@@ -182,9 +183,36 @@ pub fn exercise(app: *App) !void {
             try clickCode(app, "int main(");
         },
         10 => {
+            if (app.process.environ_map.get("ZIDE_LLDB_DAP") != null) {
+                const session = &layer.debug_session;
+                switch (debug_phase) {
+                    .initial => {
+                        try app.command(.debug_start);
+                        debug_phase = .waiting;
+                        return;
+                    },
+                    .waiting => {
+                        if (session.adapter == null or session.state == .failed) return error.NativeEntryNotStopped;
+                        const frame = session.frame() orelse return;
+                        if (!m.eq(std.fs.path.basename(frame.source.file), "main.cpp") or session.breakpoints.items.len != 0)
+                            return error.StoppedInRuntime;
+                        std.debug.print("CMake automatic entry: {s}:{d}\n", .{ frame.source.file, frame.source.line });
+                        try app.command(.debug_start);
+                        debug_phase = .finishing;
+                        return;
+                    },
+                    .finishing => {
+                        if (session.adapter != null) return;
+                        if (session.exit_code != 0) return error.NativeDebugExit;
+                    },
+                }
+            }
             try success(&out.build, "--target horizon_app");
             try success(&out.run, "Hello, world!");
             if (!mgr.current().?.configured) return error.MissingAutoConfigure;
+            const ctx = mgr.current().?;
+            if (!m.eq(std.fs.path.basename(ctx.binary), "build-debug")) return error.BadDebugDirectory;
+            std.debug.print("Native Debug tree {s}, MSVC driver {s}\n", .{ ctx.binary, ctx.msvc_compiler });
             try app.command(.pick_target);
         },
         11 => {
@@ -243,6 +271,7 @@ pub fn exercise(app: *App) !void {
         },
         20 => {
             if (mgr.current().?.configured) return error.ExpectedUnconfiguredRelease;
+            if (!m.eq(std.fs.path.basename(mgr.current().?.binary), "build-release")) return error.BadReleaseDirectory;
             try input.click(s, try input.target(s, layer.targets.browser.action(.{ .run_row = 0 })));
         },
         21 => {

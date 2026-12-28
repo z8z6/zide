@@ -17,6 +17,21 @@ pub fn directory(view: *const Browser, ws: *Workspace) []const u8 {
     return view.directory(ws.entries(), ws.rootFor(ws.doc().path));
 }
 
+pub fn contextPath(ws: *const Workspace, action: ui.Action) ?[]const u8 {
+    const index: ?usize = switch (action) {
+        .entry => |i| i,
+        .browser => |item| switch (item) {
+            .select, .toggle => |i| i,
+            .folder, .crumb => |i| i,
+            else => return null,
+        },
+        else => return null,
+    };
+    if (index) |i| return if (i < ws.entries().len) ws.entries()[i].path else null;
+    // A multi-root workspace's virtual home has no filesystem path.
+    return if (ws.folders.paths.len == 1) ws.folders.paths[0] else null;
+}
+
 pub fn locate(view: *Browser, ws: *Workspace) void {
     const index = ws.findEntry(ws.doc().path) orelse return;
     view.locate(ws.mutableEntries(), index);

@@ -164,7 +164,7 @@ pub const definitions = [tools.len]Definition{
         .default_place = .bottom,
         .command = .problems,
         .shortcut = "Ctrl + Shift + D",
-        .description = "定位当前文件中的问题",
+        .description = "定位项目中的问题",
     },
     .{
         .item = .graph,
@@ -253,7 +253,7 @@ pub const definitions = [tools.len]Definition{
         .tab_width = 116,
         .default_place = .bottom,
         .command = .performance,
-        .shortcut = "F8",
+        .shortcut = "F10",
         .description = "底部显示帧率和内存，侧栏仅显示图标",
     },
 };

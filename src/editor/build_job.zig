@@ -30,6 +30,7 @@ follow: bool = true,
 cancelled: bool = false,
 bytes: usize = 0,
 report: @import("../build/test_report.zig") = .{},
+diagnostics: @import("compiler_diagnostics.zig") = .{},
 
 pub fn deinit(self: *Job) void {
     if (self.future) |*future| {
@@ -43,6 +44,7 @@ pub fn deinit(self: *Job) void {
     self.lines.deinit(self.allocator);
 }
 pub fn clear(self: *Job) void {
+    self.diagnostics.clear(self.allocator, self.future != null);
     for (self.lines.items) |line| self.allocator.free(line);
     self.lines.clearRetainingCapacity();
     self.scroll = 0;
@@ -65,6 +67,7 @@ pub fn log(self: *Job, text: []const u8) !void {
     errdefer self.allocator.free(copy);
     if (self.lines.items.len >= 12000 or self.bytes > (8 << 20)) {
         const remove = @max(1, self.lines.items.len / 4);
+        self.diagnostics.discardPrefix(self.allocator, remove);
         var removed_longest = false;
         for (self.lines.items[0..remove]) |old| {
             removed_longest = removed_longest or columns.width(old, 0) == self.longest;
@@ -80,7 +83,9 @@ pub fn log(self: *Job, text: []const u8) !void {
             for (self.lines.items) |row| self.longest = @max(self.longest, columns.width(row, 0));
         }
     }
-    try self.lines.append(self.allocator, copy);
+    try self.lines.ensureUnusedCapacity(self.allocator, 1);
+    if (!self.remote) try self.diagnostics.add(self.allocator, self.lines.items.len, copy);
+    self.lines.appendAssumeCapacity(copy);
     self.longest = @max(self.longest, columns.width(copy, 0));
     self.bytes += copy.len;
 }
@@ -112,6 +117,7 @@ pub fn submit(self: *Job, storage: *const Storage, inherited: *const std.process
     self.cancelled = false;
     self.purpose = cmd.purpose;
     self.title = try self.allocator.dupe(u8, cmd.title);
+    self.diagnostics.cwd = try self.allocator.dupe(u8, cmd.cwd);
     self.started = ms;
     self.done.store(false, .release);
     try self.log(try std.fmt.allocPrint(arena.allocator(), "$ {s}", .{try cmd.text(arena.allocator())}));
@@ -170,11 +176,33 @@ fn release(self: *Job, result: std.process.RunResult) void {
     self.allocator.free(result.stderr);
 }
 fn addOutput(self: *Job, bytes: []const u8) !void {
-    var rows = std.mem.tokenizeAny(u8, bytes, "\r\n");
-    while (rows.next()) |s| {
-        const line = std.mem.trimEnd(u8, s, "\r");
-        if (line.len != 0) try self.log(if (std.unicode.utf8ValidateSlice(line)) line else "[non-UTF-8 output]");
+    // Stream.take publishes complete lines. Keep intentional blank lines,
+    // but don't add a phantom row at the end of each batch.
+    var rest = bytes;
+    while (rest.len != 0) {
+        const end = std.mem.findAny(u8, rest, "\r\n") orelse rest.len;
+        const line = rest[0..end];
+        try self.log(if (std.unicode.utf8ValidateSlice(line)) line else "[non-UTF-8 output]");
+        if (end == rest.len) break;
+        rest = rest[end + @as(usize, if (std.mem.startsWith(u8, rest[end..], "\r\n")) 2 else 1) ..];
     }
+}
+
+/// Join only on demand, including rows above and below the viewport.
+pub fn outputText(self: *const Job, a: std.mem.Allocator) ![]u8 {
+    return std.mem.join(a, "\r\n", self.lines.items);
+}
+
+test "copy output preserves blank lines, indentation and non-ASCII across batches" {
+    const t = std.testing;
+    var job = Job{ .allocator = t.allocator, .io = t.io };
+    defer job.deinit();
+    try job.addOutput("error: 类型错误\r\n\r\n   ^\n");
+    try job.addOutput("note: 提示\nend");
+    job.scroll = 2;
+    const text = try job.outputText(t.allocator);
+    defer t.allocator.free(text);
+    try t.expectEqualStrings("error: 类型错误\r\n\r\n   ^\r\nnote: 提示\r\nend", text);
 }
 pub fn poll(self: *Job, ms: u64) !?bool {
     const future = if (self.future) |*fut| fut else return null;

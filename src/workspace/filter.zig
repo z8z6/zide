@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub fn ignoredFolder(name: []const u8) bool {
     if (std.ascii.eqlIgnoreCase(name, @import("../storage/paths.zig").project_dir)) return true;
-    for ([_][]const u8{ "zig-out", "zig-cache", "node_modules", "__pycache__" }) |ignored| {
+    for ([_][]const u8{ "zig-out", "zig-cache", "build-debug", "build-release", "node_modules", "__pycache__" }) |ignored| {
         if (std.mem.eql(u8, name, ignored)) return true;
     }
     return false;

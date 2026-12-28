@@ -115,7 +115,7 @@ const view_items = [_]Item{
 };
 const build_items = [_]Item{
     .{ .group = "构建与检查", .cmd = .build, .icon = .hammer, .name = "构建项目", .shortcut = "Ctrl + Shift + B" },
-    .{ .cmd = .check, .icon = .check_circle, .name = "检查当前文件", .shortcut = "F7" },
+    .{ .cmd = .check, .icon = .check_circle, .name = "检查当前文件", .shortcut = "Ctrl + F7" },
     panelItem(.targets, .{ .group = "目标", .name = "管理目标…" }),
     .{ .cmd = .target_configs, .icon = .debug, .name = "运行与调试配置…" },
     .{ .cmd = .run_target, .icon = .play_outline, .name = "运行当前目标", .shortcut = "Ctrl + F5" },
@@ -126,9 +126,9 @@ const build_items = [_]Item{
     .{ .cmd = .debug_restart, .icon = .refresh, .icon_group = .execution, .name = "重新调试", .shortcut = "Ctrl + Shift + F5" },
     .{ .cmd = .debug_stop, .icon = .stop, .name = "停止调试", .shortcut = "Shift + F5" },
     .{ .cmd = .debug_breakpoint, .icon = .dot, .icon_group = .danger, .name = "切换断点", .shortcut = "Ctrl + F8" },
-    .{ .group = "单步执行", .cmd = .debug_over, .icon = .step_over, .name = "单步跳过", .shortcut = "F10" },
-    .{ .cmd = .debug_into, .icon = .step_into, .name = "单步进入", .shortcut = "Ctrl + F10" },
-    .{ .cmd = .debug_out, .icon = .step_out, .name = "单步跳出", .shortcut = "Shift + F10" },
+    .{ .group = "单步执行", .cmd = .debug_over, .icon = .step_over, .name = "单步跳过", .shortcut = "F8" },
+    .{ .cmd = .debug_into, .icon = .step_into, .name = "单步进入", .shortcut = "F7" },
+    .{ .cmd = .debug_out, .icon = .step_out, .name = "单步跳出", .shortcut = "Shift + F8" },
     .{ .cmd = .debug_location, .icon = .crosshair, .icon_group = .search, .name = "定位当前指令" },
     .{ .cmd = .debug_over_instruction, .icon = .step_over, .name = "逐指令跳过" },
     .{ .cmd = .debug_into_instruction, .icon = .step_into, .name = "逐指令进入" },
@@ -216,11 +216,21 @@ const status_options = [_]Item{
 };
 const tool_options = dock_items ++ status_options;
 const floating_options = floating_items ++ status_options;
-pub fn dockMenu(menu: *Menu, floating: bool, tool: bool) void {
-    const items: []const Item = if (floating)
-        (if (tool) &floating_options else &floating_items)
-    else if (tool) &tool_options else &dock_items;
+const copy_tab = [_]Item{.{ .cmd = .copy_path, .icon = .copy, .name = "复制路径" }};
+const document_items = copy_tab ++ dock_items;
+const floating_document_items = copy_tab ++ floating_items;
+
+pub const DockKind = enum { tool, document, draft };
+pub fn dockMenu(menu: *Menu, floating: bool, kind: DockKind) void {
+    const items: []const Item = switch (kind) {
+        .tool => if (floating) &floating_options else &tool_options,
+        .document => if (floating) &floating_document_items else &document_items,
+        .draft => if (floating) &floating_items else &dock_items,
+    };
     menu.open(items, .{ .width = 265 });
+}
+pub fn browserMenu(menu: *Menu) void {
+    menu.open(&.{.{ .cmd = .copy_browser_path, .icon = .copy, .name = "复制路径" }}, .{ .width = 168 });
 }
 pub fn statusMenu(menu: *Menu) void {
     menu.open(&pin_items, .{ .width = 265 });

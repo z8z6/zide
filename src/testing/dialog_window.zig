@@ -455,7 +455,7 @@ pub fn exercise(app: *App, comptime resize: anytype) !void {
                 next = app.time() + 0.19;
                 return;
             }
-            if (latest.copy_result != true or !hasCaption(popup, "已复制")) return error.ToastCopyFailed;
+            if (latest.copy_result != true or hasCaption(popup, "已复制") or hasCaption(popup, "复制失败")) return error.ToastCopyFailed;
             try input.Clipboard.expect("测试通知");
             try snapshot(app, popup, "toast-copied");
             try click(popup, .close);

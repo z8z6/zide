@@ -89,5 +89,4 @@ pub fn copyPath(app: *App, selection: @FieldType(ui.Action, "data_path")) !void 
             return,
     };
     try @import("win").desktop.putText(app.surface.window, app.allocator, path);
-    app.tell(false, "已复制目录路径", .{});
 }

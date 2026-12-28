@@ -104,6 +104,7 @@ pub const Pin = struct {
     }
 };
 pub const Options = struct { key: Str, arguments: Str };
+pub const BuildDirectory = struct { root: Str, config: Str, path: Str };
 pub const LaunchKind = enum {
     run,
     tests,
@@ -164,6 +165,7 @@ pub const Settings = struct {
     paths: Strings = &.{},
     commands: []const Custom = &.{},
     options: []const Options = &.{},
+    directories: []const BuildDirectory = &.{},
     active: Pin = .{},
     tests: Pin = .{}, // Read only for v1 migration.
     run_configs: Profiles = .{},
@@ -199,6 +201,33 @@ pub const Settings = struct {
         for (self.options) |opt| if (eq(key, opt.key)) return opt.arguments;
         return "";
     }
+
+    /// Update all references as a unit when the directory part of a key changes.
+    /// Settings may borrow slices from a live catalog, so use copy-on-write.
+    pub fn rekey(self: *Settings, a: Allocator, old: Str, new: Str) !void {
+        if (eq(old, new)) return;
+        if (eq(self.active.key, old)) self.active.key = new;
+        for ([_]*Profiles{ &self.run_configs, &self.test_configs }) |group| {
+            for (group.items) |item| {
+                if (!eq(item.key, old)) continue;
+                const items = try a.dupe(Launch, group.items);
+                for (items) |*p| if (eq(p.key, old)) {
+                    p.key = new;
+                };
+                group.items = items;
+                break;
+            }
+        }
+        for (self.options) |opt| {
+            if (!eq(opt.key, old)) continue;
+            const options = try a.dupe(Options, self.options);
+            for (options) |*p| if (eq(p.key, old)) {
+                p.key = new;
+            };
+            self.options = options;
+            break;
+        }
+    }
 };
 
 pub const ZigProgram = @import("zig_programs.zig").App;
@@ -212,6 +241,7 @@ pub const Context = struct {
     binary: Str = "",
     generator: Str = "",
     make_program: Str = "",
+    msvc_compiler: Str = "",
     config: Str = "",
     preset: Str = "",
     build_preset: Str = "",
@@ -309,6 +339,7 @@ pub const Catalog = struct {
             .paths = saved.paths,
             .commands = saved.commands,
             .options = saved.options,
+            .directories = saved.directories,
             .active = saved.active,
             .run_configs = .{ .items = saved.run_configs.items },
             .test_configs = .{ .items = saved.test_configs.items },
@@ -361,9 +392,10 @@ pub const Command = struct {
     purpose: Purpose,
     title: Str = "",
     environment: Str = "",
+    msvc_compiler: Str = "",
 
     pub fn clone(self: Command, a: Allocator) !Command {
-        return .{ .cwd = try a.dupe(u8, self.cwd), .argv = try copyStrings(a, self.argv), .purpose = self.purpose, .title = try a.dupe(u8, self.title), .environment = try a.dupe(u8, self.environment) };
+        return .{ .cwd = try a.dupe(u8, self.cwd), .argv = try copyStrings(a, self.argv), .purpose = self.purpose, .title = try a.dupe(u8, self.title), .environment = try a.dupe(u8, self.environment), .msvc_compiler = try a.dupe(u8, self.msvc_compiler) };
     }
     pub fn text(self: Command, a: Allocator) !Str {
         var out: std.ArrayList(u8) = .empty;

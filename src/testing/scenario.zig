@@ -73,7 +73,7 @@ pub fn spec(id: Id) Spec {
         .cache => .fixture("ZIDE_CACHE_TEST", "cache-window", "/data", "/test.zide-workspace"),
         .dialogs => .fixture("ZIDE_DIALOG_TEST", "dialog-window", "/data", "/project"),
         .mica => .fixture("ZIDE_MICA_TEST", "mica-test-state", "", null),
-        .dock => .fixture("ZIDE_DOCK_TEST", "dock-test-state", "", null),
+        .dock => .fixture("ZIDE_DOCK_TEST", "dock-test-state", "", "/project/shortcuts.txt"),
         .terminal => .fixture("ZIDE_TERMINAL_TEST", "terminal-test-state", "", null),
         .remote => .fixture("ZIDE_REMOTE_TEST", "remote-check", "/window", null),
         .llvm => .fixture("ZIDE_LLVM_TEST", "llvm-bench", "/test-state", null),

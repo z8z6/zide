@@ -75,6 +75,12 @@ var stage: usize = 0;
 var next: f32 = 0;
 var started: f32 = 0;
 var diagnostics_frame: ?u64 = null;
+var original_clangd: ?*const @import("../lsp/session.zig") = null;
+const extra_file = "zz-unopened.json";
+const cpp_error = "zzz-unopened.cpp";
+const note = "note: 参数类型不匹配";
+const multiline = "error: no matching overload for encode(int, int, bool)\r\n" ++ note ++ "\n    encode(240, 48000, true);\n    ^~~~~~\n" ++
+    "candidate: void encode(SampleRate, Channels, Encoding, Buffer, BufferLength, Instrument, Track, RecordingMode, Source, Destination, Device)";
 
 pub fn prepare(proc: std.process.Init) !void {
     const dir = std.Io.Dir.cwd();
@@ -85,6 +91,8 @@ pub fn prepare(proc: std.process.Init) !void {
     try dir.writeFile(proc.io, .{ .sub_path = base ++ "/guide.md", .data = guide });
     try dir.writeFile(proc.io, .{ .sub_path = base ++ "/routing.md", .data = routing });
     try dir.writeFile(proc.io, .{ .sub_path = base ++ "/audio.zig", .data = zig_source });
+    try dir.writeFile(proc.io, .{ .sub_path = base ++ "/" ++ extra_file, .data = "{\n  \"invalid\": ]\n}\n" });
+    try dir.writeFile(proc.io, .{ .sub_path = base ++ "/" ++ cpp_error, .data = "int broken() {\n  return missing_from_project;\n}\n" });
     try HintScroll.fixture(proc, true);
     try HintScroll.fixture(proc, false);
 }
@@ -336,6 +344,11 @@ pub fn exercise(app: *App) !void {
         },
         8 => {
             if (!doc.index.diagnostics_ready or doc.index.issues.items.len == 0) return;
+            original_clangd = (app.layer.language.manager.forDoc(ws, doc) orelse return error.MissingClangd).session;
+            // A language with no open editor must also be discovered.
+            for (app.layer.language.manager.slots.items) |slot| {
+                if (slot.project_only and slot.session.opts.server == .zig_analyzer) break;
+            } else return;
             // Language.poll can publish diagnostics in this very tick. Hit
             // targets still describe the previous frame until the next paint.
             if (diagnostics_frame == null) {
@@ -344,9 +357,12 @@ pub fn exercise(app: *App) !void {
                     std.debug.print("Diagnostics arrived before the problem rows were painted\n", .{});
             }
             if (s.renderer.stats.frames == diagnostics_frame.?) return;
-            const copy = try events.target(s, .{ .copy_issue = 0 });
-            const jump = try events.target(s, .{ .issue = 0 });
-            if (copy.y != jump.y or copy.x >= jump.x or doc.index.issueMessage(0).len == 0) return error.MissingDiagnosticActions;
+            const problem_index = for (app.layer.problems.model.items, 0..) |entry, index| {
+                if (entry.uid == doc.uid and std.mem.eql(u8, entry.message, doc.index.issueMessage(0))) break index;
+            } else return error.NoActiveDiagnostic;
+            const copy = try events.target(s, .{ .copy_issue = problem_index });
+            const jump = try events.target(s, .{ .issue = problem_index });
+            if (copy.x == jump.x or doc.index.issueMessage(0).len == 0) return error.MissingDiagnosticActions;
             try shot(app, "lsp-problems");
             const caret = doc.caret;
             app.put_text = events.Clipboard.write;
@@ -619,6 +635,9 @@ pub fn exercise(app: *App) !void {
         33 => {
             if (!doc.start_page or !std.mem.eql(u8, doc.name(), "Start")) return error.UntranslatedStartPage;
             if (!events.drawnText(s, "Ctrl") or !events.drawnText(s, "Shift")) return error.MissingStartPageKeys;
+            for (app.layer.language.manager.slots.items) |slot| {
+                if (slot.session == original_clangd and !slot.project_only and slot.state == .ready) break;
+            } else return error.EditorServerStoppedOnLastTab;
             try shot(app, "editor-welcome-light");
             app.setLanguage(.zh);
             try app.command(.theme_dark);
@@ -636,6 +655,77 @@ pub fn exercise(app: *App) !void {
         },
         35 => {
             if (!try HintScroll.exercise(app)) return;
+            try openFixture(app, "audio.cpp");
+            try app.command(.problems);
+        },
+        36 => {
+            if (!doc.index.diagnostics_ready or app.layer.problems.model.scanner != null) return;
+            for (app.layer.problems.model.items) |item| {
+                if (!std.mem.endsWith(u8, item.path, cpp_error)) continue;
+                if (ws.findTab(item.path) != null or item.row != 1) return error.BadBackgroundClangd;
+                break;
+            } else return;
+            doc.index.clearIssues();
+            try doc.index.addIssue(.{ .row = 4, .col = 17, .width = 10 }, multiline);
+            app.put_text = events.Clipboard.write;
+        },
+        37 => {
+            if (!events.drawnText(s, note) or !events.drawnText(s, "    ^~~~~~")) return error.MissingMultilineText;
+            const p = try events.target(s, .{ .diagnostic = 0 });
+            if (!std.mem.eql(u8, s.controls.hit(p).?.tip, multiline)) return error.TruncatedDiagnostic;
+            try events.move(s, p);
+        },
+        38 => {
+            const p = try events.target(s, .{ .diagnostic = 0 });
+            var notes: usize = 0;
+            for (s.list.commands.items) |cmd| {
+                if (cmd.paint == .text and std.mem.eql(u8, cmd.paint.text.value, note)) notes += 1;
+            }
+            if (notes < 2) {
+                if (!s.controls.hit(p).?.bounds.contains(s.controls.pointer)) try events.move(s, p);
+                app.desk.invalidate();
+                return;
+            }
+            try shot(app, "lsp-project-problems");
+            const model = &app.layer.problems.model;
+            const row = for (model.items, 0..) |item, i| {
+                if (item.uid == doc.uid) break i;
+            } else return error.MissingMultilineText;
+            try events.click(s, try events.target(s, .{ .copy_issue = row }));
+            try events.Clipboard.expect(multiline);
+            const other = for (model.items, 0..) |item, i| {
+                if (std.mem.endsWith(u8, item.path, extra_file)) break i;
+            } else return error.NoUnopenedFileDiagnostic;
+            if (ws.findTab(model.items[other].path) != null) return error.ScanOpenedTab;
+            const expected = model.items[other].row;
+            try events.click(s, try events.target(s, .{ .issue = other }));
+            try events.Clipboard.expectNoWrite();
+            if (!std.mem.eql(u8, ws.doc().name(), extra_file) or ws.doc().location().row != expected) return error.WrongDiagnosticTarget;
+        },
+        39 => {
+            try events.rightClick(s, try events.tab(s, .doc(ws.active)));
+        },
+        40 => {
+            try events.click(s, try events.menuItem(app, s, .copy_path));
+            try events.Clipboard.expect(doc.path);
+            try app.command(.reveal_file);
+        },
+        41 => {
+            const index = ws.findEntry(doc.path) orelse return error.MissingBrowserPath;
+            try events.rightClick(s, try events.target(s, .{ .browser = .{ .select = index } }));
+        },
+        42 => {
+            try events.click(s, try events.menuItem(app, s, .copy_browser_path));
+            try events.Clipboard.expect(ws.entries()[ws.findEntry(doc.path).?].path);
+        },
+        43 => {
+            try events.rightClick(s, try events.target(s, .{ .browser = .{ .folder = null } }));
+        },
+        44 => {
+            try events.click(s, try events.menuItem(app, s, .copy_browser_path));
+            try events.Clipboard.expect(ws.folders.paths[0]);
+            app.put_text = Win.desktop.putText;
+            std.debug.print("Multiline diagnostics in tooltip and project table, unopened-file navigation, tab, file and folder clipboard actions OK\n", .{});
             std.debug.print("native language navigation, hover, Ctrl+click, completion, parameter and type hints, diagnostics, stale results, JSON pointers, Markdown anchors and empty editor OK\n", .{});
             return app.command(.quit);
         },

@@ -69,6 +69,7 @@ env: *const Env,
 adapter: ?*Adapter = null,
 state: model.State = .idle,
 target: []const u8 = "",
+native_main: bool = false,
 cwd: []const u8 = "",
 arguments: []const []const u8 = &.{},
 environment: []const []const u8 = &.{},
@@ -153,6 +154,7 @@ pub fn configureLaunch(self: *Session, file: []const u8, cwd: []const u8, args: 
     self.freeTarget();
     self.environment = vars;
     self.target = program;
+    self.native_main = false;
     self.cwd = directory;
     self.arguments = copy;
     self.state = .idle;
@@ -533,12 +535,21 @@ fn answer(self: *Session, message: Value) !void {
         .initialize => {
             self.can_disassemble = flag(body, "supportsDisassembleRequest");
             self.can_step_instruction = flag(body, "supportsSteppingGranularity");
+            // On Windows the PE entry point is a CRT startup routine. For a
+            // native CMake target without user breakpoints, stop once at the
+            // program's own entry function. Do not persist this breakpoint.
+            const stop_at_main = self.native_main and self.breakpoints.items.len == 0;
+            const before_run: []const []const u8 = if (stop_at_main)
+                &.{"breakpoint set --one-shot true --name main --name wmain --name WinMain --name wWinMain"}
+            else
+                &.{};
             _ = try self.send(.launch, .{
                 .program = self.target,
                 .cwd = self.cwd,
                 .args = self.arguments,
                 .env = self.environment,
-                .stopOnEntry = self.breakpoints.items.len == 0,
+                .stopOnEntry = self.breakpoints.items.len == 0 and !stop_at_main,
+                .preRunCommands = before_run,
                 .disableASLR = false,
                 .initCommands = .{"settings set target.x86-disassembly-flavor intel"},
             }, .{});

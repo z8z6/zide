@@ -13,7 +13,6 @@ const View = @import("editor/view.zig");
 const Graph = @import("visualization/panel.zig");
 const Terminal = @import("terminal_actions.zig");
 const ui = @import("interface.zig");
-const Problems = @import("editor/problems.zig");
 const Toolbar = @import("commands/toolbar.zig");
 const Action = ui.Action;
 const Dock = ui.Dock;
@@ -64,7 +63,7 @@ const TabLabels = struct {
             return .{ .title = title, .tip = d.path, .icon = glyph.kind, .tint = glyph.color, .dirty = d.dirty(), .width = null };
         }
         const def = it.definition();
-        const has_issues = it == .problems and self.layer.ws.tabs.items[self.layer.ws.active].index.issues.items.len > 0;
+        const has_issues = it == .problems and (self.layer.problems.model.items.len > 0 or self.layer.ws.doc().index.issues.items.len > 0);
         return .{
             .icon = def.icon,
             .title = ui.i18n.text(def.label),
@@ -132,8 +131,8 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
         .cache => try layer.cache.paint(area, b, app.layers.storage, &layer.ws),
         .details => try layer.inspector.details(area, b, &layer.ws),
         .outline, .bookmarks => try layer.inspector.list(area, b, &layer.ws, it == .bookmarks),
-        .output => try layer.output.paint(area, b, layer.panel_info.contains(.output)),
-        .problems => try Problems.paint(area, b, &layer.ws, &layer.issue_scroll),
+        .output => try layer.output.paint(area, b, &layer.ws, layer.panel_info.contains(.output)),
+        .problems => try layer.problems.paint(area, b, &layer.ws, &layer.output.build),
         _ => editor: {
             const i = it.document().?;
             const source = &layer.ws.tabs.items[i];
@@ -389,7 +388,7 @@ pub fn redraw(app: *App, width: u32, height: u32, now: f32) !void {
                 .move, .group, .inactive => .arrow,
                 else => .hand,
             },
-            .block, .map, .vscroll, .hscroll, .output_scroll, .dismiss_select => .arrow,
+            .block, .map, .vscroll, .hscroll, .output_scroll, .problems_scroll, .dismiss_select => .arrow,
             else => .hand,
         };
         if (!inspect_code and h.tip.len > 0 and app.controls.pressed == null and !app.layer.host.dragging() and now - app.controls.hover_at >= 0.65) {

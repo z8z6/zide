@@ -57,7 +57,7 @@ pub const Layer = struct {
     inspector: @import("editor/inspector.zig") = .{},
     host: ui.Host = .{},
     output: Output,
-    issue_scroll: usize = 0,
+    problems: @import("editor/problems.zig") = .{},
     session: Session,
     styles: Reload,
     style_error: ?[]const u8 = null,
@@ -165,6 +165,7 @@ pub const Layer = struct {
         self.builds.clear();
         self.targets.reset(self.allocator);
         self.output.deinit();
+        self.problems.deinit(self.allocator);
         self.styles.deinit();
         self.frame.deinit();
         self.ws.deinit();
@@ -220,7 +221,7 @@ pub fn add(self: *Stack, process: std.process.Init, source: Source) !*Layer {
     p.debug_session = .init(a, process.io, process.environ_map);
     errdefer p.debug_session.deinit();
     p.ws = switch (source) {
-        .startup => try Workspace.init(process),
+        .startup => try Workspace.init(process, self.storage.dir(.config)),
         .path => |file| try Workspace.at(process, file),
         .project => |project| try Workspace.fromProject(a, process.io, project.root, project.entry),
         .folders => |paths| try Workspace.fromPaths(a, process.io, paths),

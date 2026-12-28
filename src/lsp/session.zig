@@ -51,6 +51,7 @@ pub fn submit(self: *Session, cmd: Command) !void {
     errdefer p.destroy();
     p.data = cmd;
     switch (cmd) {
+        .check_file => |path| p.data.check_file = try p.alloc().dupe(u8, path),
         .update => |s| {
             p.data.update.text = try p.alloc().dupe(u8, s.text);
             p.data.update.path = try p.alloc().dupe(u8, s.path);
@@ -59,6 +60,9 @@ pub fn submit(self: *Session, cmd: Command) !void {
         .hints => |q| p.data.hints = try q.clone(p.alloc()),
         else => {},
     }
+    const checking = cmd == .check_file or cmd == .workspace_diagnostics;
+    if (checking) self.progress.checking.store(true, .release);
+    errdefer if (checking) self.progress.checking.store(false, .release);
     try self.inputs.push(self.io, p);
     self.wake.set(self.io);
 }
@@ -183,7 +187,8 @@ fn loop(self: *Session) !void {
             try client.cancelInspection(temp.allocator());
         };
         try client.expireSemantics(now);
-        const waiting = !client.ready or client.pending != null or client.background != null or client.inspection != null or client.semantic_pending != 0;
+        try client.expireCheck(now);
+        const waiting = !client.ready or client.pending != null or client.background != null or client.inspection != null or client.semantic_pending != 0 or client.check_started != null or client.workspace_request != null;
         if (!work) self.wake.waitTimeout(self.io, if (waiting) transport.timeout(500) else .none) catch |err| if (err != error.Timeout) return err;
     }
     if (client.ready and !pipe.stopped.isSet()) try self.graceful(&client, stable.allocator());

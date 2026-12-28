@@ -159,6 +159,7 @@ pub const Debug = struct {
     arguments: m.Strings,
     cwd: Str,
     environment: m.Strings,
+    native_main: bool = false,
 };
 
 fn executable(a: A, io: std.Io, env: *const Map, cwd: Str, name: Str) !Str {
@@ -213,6 +214,7 @@ pub fn debug(self: Target, a: A, io: std.Io, env: *const Map, book: *const m.Cat
         .cwd = cwd,
         .arguments = argv[1..],
         .environment = pairs.items,
+        .native_main = self.ctx != null and self.ctx.?.kind == .cmake and self.profile.program.len == 0,
     };
 }
 

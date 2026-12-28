@@ -1,6 +1,8 @@
 
 # CMake
 /build/
+/build-debug/
+/build-release/
 /cmake-build-*/
 /CMakeUserPresets.json
 /CMakeCache.txt

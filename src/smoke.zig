@@ -285,6 +285,7 @@ pub fn failureFrame(window: *Win.Window) !void {
 pub fn main(init: std.process.Init) !void {
     scenario = try Scenarios.select(init.environ_map);
     switch (scenario) {
+        .dock => try @import("testing/dock_window.zig").prepare(init),
         .frames => try @import("testing/editor_frames.zig").prepare(init),
         .editor => try editor_probe.prepare(init),
         .format => try format_probe.prepare(init),
@@ -306,7 +307,7 @@ pub fn main(init: std.process.Init) !void {
             Win.diagnostics.showError("测试启动错误提示 · no Vulkan device required");
             if (!failure_painted) return error.FailureCardNotShown;
         },
-        .main, .dock, .terminal, .debugger, .mica, .navigation => {},
+        .main, .terminal, .debugger, .mica, .navigation => {},
     }
     try std.Io.Dir.cwd().createDirPath(init.io, ".zig-cache/proofs");
     const icon = @import("app_options").icon_resource;
@@ -406,7 +407,7 @@ pub fn exercise(app: *App) !void {
             try key(s, 'W', ctrl);
             if (app.layer.frame.dock.visible(.settings) or docs != app.layer.ws.tabs.items.len) return error.ClosedDocumentInsteadOfSettings;
             try app.command(.layout_reset);
-            try key(s, api.VK_F8, .{});
+            try key(s, api.VK_F10, .{});
         },
         5 => {
             try snapshot(app, s, "performance");
@@ -547,7 +548,7 @@ pub fn exercise(app: *App) !void {
             if (!dock.nodes[id].collapsed) return error.BadDrawerFold;
             try key(s, 'J', ctrl);
             if (dock.nodes[id].collapsed or dock.visibleCount(id) != before_fold or !dock.isActive(.output)) return error.BadDrawerRestore;
-            try key(s, api.VK_F8, .{});
+            try key(s, api.VK_F10, .{});
         },
         25 => {
             try events.click(s, try events.target(s, .cmd(.pause_metrics)));

@@ -197,6 +197,7 @@ pub fn start(app: *App, spec: Target.Debug) !void {
     const layer = app.layer;
     const session = &layer.debug_session;
     try session.configureLaunch(spec.program, spec.cwd, spec.arguments, spec.environment);
+    session.native_main = spec.native_main;
     app.selectItem(.debugger);
     layer.debug_panel.page = .variables;
     layer.debug_panel.picking_thread = false;

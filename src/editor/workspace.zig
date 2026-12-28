@@ -46,20 +46,21 @@ pub fn connect(a: Allocator, io: std.Io, connection: @import("../remote/ssh.zig"
     return self;
 }
 
-pub fn init(process: std.process.Init) !Workspace {
+pub fn init(process: std.process.Init, config: ?[]const u8) !Workspace {
     const tmp = process.arena.allocator();
     const args = try process.minimal.args.toSlice(tmp);
     const io = process.io;
-    var folder: []const u8 = try std.process.currentPathAlloc(io, tmp);
     if (args.len == 2) if (process.environ_map.get("ZIDE_PROJECT_CACHE")) |cache| {
         const root = try Dir.cwd().realPathFileAlloc(io, args[1], tmp);
         if ((try Dir.cwd().statFile(io, root, .{})).kind == .directory) {
-            const base = try std.fs.path.resolveAlloc(tmp, &.{ folder, cache });
+            const base = try std.fs.path.resolveAlloc(tmp, &.{ try std.process.currentPathAlloc(io, tmp), cache });
             return initWithCache(process.gpa, io, try Folders.open(process.gpa, io, &.{root}), null, .{ .root = root, .dir = base });
         }
     };
     if (args.len > 2) return fromPaths(process.gpa, io, args[1..]);
     if (args.len > 1) return at(process, args[1]);
+    if (try @import("last_workspace.zig").restore(process.gpa, io, config)) |last| return last;
+    var folder: []const u8 = try std.process.currentPathAlloc(io, tmp);
     if (std.ascii.eqlIgnoreCase(std.fs.path.basename(folder), "bin") and
         std.ascii.eqlIgnoreCase(std.fs.path.basename(std.fs.path.dirname(folder) orelse ""), "zig-out"))
     {

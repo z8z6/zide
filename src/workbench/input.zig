@@ -292,6 +292,8 @@ pub fn handle(app: *App, event: Win.Event) !void {
                     if (h.action == .git and app.layer.git.contextMenu(h.action.git, p)) {
                         app.layer.terminal.setFocus(false);
                         ctl.keyboard = null;
+                    } else if (h.action == .browser or h.action == .entry) {
+                        try app.browserMenu(h.action, p);
                     } else if (h.action == .dock and h.action.dock == .tab) {
                         const it = h.action.dock.tab;
                         app.selectItem(it);
@@ -365,7 +367,7 @@ fn wheelAt(app: *App, wheel: anytype) !void {
         .bookmarks => scroll(&app.layer.inspector.mark_first, delta),
         .details => scroll(&app.layer.inspector.details_first, delta),
         .output => app.layer.output.wheel(if (wheel.axis == .horizontal) -delta else delta, wheel.axis == .horizontal or wheel.mouse.modifiers.shift),
-        .problems => scroll(&app.layer.issue_scroll, delta),
+        .problems => app.layer.problems.scroll.wheel(delta),
         .performance => scroll(&app.monitor.scroll, delta),
         .cache => app.layer.cache.wheel(delta),
         .code_colors => app.layer.colors_panel.wheel(p, delta),
@@ -516,6 +518,7 @@ fn down(app: *App, p: ui.Point, shift: bool, link: bool) !void {
         .color_part => |part| app.layer.colors_panel.drag(app, part, p),
         .pref_scroll => |area| app.preferenceScroll(area).press(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, true),
+        .problems_scroll => app.layer.problems.scroll.press(p),
         .toolbar => |hit_menu| if (hit_menu == .search) app.overlay.toolbar.place(p, shift),
         .format_setting => |op| if (op == .input) app.overlay.format_prompt.place(p, shift),
         .binary => |hit_binary| if (doc.binary) |*model| BinaryPanel.scroll(model, hit_binary, p, true),
@@ -588,6 +591,7 @@ fn drag(app: *App, p: ui.Point, a: Action, shift: bool) void {
         .color_part => |part| app.layer.colors_panel.drag(app, part, p),
         .pref_scroll => |area| app.preferenceScroll(area).drag(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, false),
+        .problems_scroll => app.layer.problems.scroll.drag(p),
         .toolbar => |hit_menu| if (hit_menu == .search) app.overlay.toolbar.place(p, true),
         .format_setting => |op| if (op == .input) app.overlay.format_prompt.place(p, true),
         .terminal => |item| app.layer.terminal.drag(item, app.drag_offset, app.drag_origin, p),
@@ -895,6 +899,11 @@ fn keydown(app: *App, k: Win.KeyEvent) !void {
     // choices and sliders. Modal prompts still own their keyboard input.
     if (app.overlay.mode == .none or code_popup) {
         if (shortcut) |cmd| switch (cmd) {
+            .debug_over, .debug_into, .debug_out => if (app.layer.debug_session.state == .paused) {
+                if (code_popup) app.overlay.close();
+                if (k.action == .press) try app.command(cmd);
+                return;
+            },
             .prev_view, .next_view, .prev_layer, .next_layer => {
                 if (k.virtual_key == api.VK_SPACE) app.suppress_space = true;
                 if (k.action == .press) try app.command(cmd);
@@ -975,6 +984,11 @@ fn keydown(app: *App, k: Win.KeyEvent) !void {
     };
     if (shortcut) |cmd| {
         if (code == api.VK_SPACE) app.suppress_space = true;
+        const dock = &app.layer.frame.dock;
+        if (cmd == .copy and app.owns(.output) and dock.isActive(.output) and dock.selected == dock.find(.output)) {
+            if (k.action == .press) try app.act(.copy_output);
+            return;
+        }
         switch (cmd) {
             .undo, .redo, .cut, .paste, .copy, .select_all, .comment, .duplicate_line, .format_document, .fold_block, .unfold_block, .fold_all, .unfold_all => if (!editing(app)) return,
             else => {},

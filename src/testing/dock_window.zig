@@ -11,17 +11,20 @@ var stage: usize = 0;
 var next: f32 = 0;
 var redocking = false;
 
+// The empty start page contains almost no high-frequency detail. Give
+// the blur comparison a reproducible text background on every launch.
+pub fn prepare(init: std.process.Init) !void {
+    const spec = @import("scenario.zig").spec(.dock);
+    const file = spec.entry.?;
+    try std.Io.Dir.cwd().createDirPath(init.io, std.fs.path.dirname(file).?);
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = file, .data = @embedFile("../workbench/commands/keymap.zig") });
+}
+
 fn snapshot(app: *App, window: *App.Surface, name: []const u8) !void {
     try capture.save(app.process.io, app.allocator, window.renderer, name);
 }
 
-fn menuItem(app: *App, s: *App.Surface, cmd: ui.Command) !ui.Point {
-    const menu = &app.overlay.toolbar;
-    if (menu.isOpen()) for (menu.pages[0].items, 0..) |item, i| {
-        if (item.cmd == cmd) return input.target(s, .{ .toolbar = .{ .row = .{ .level = 0, .index = i } } });
-    };
-    return error.MissingWindowAction;
-}
+const menuItem = input.menuItem;
 
 fn more(s: *App.Surface) !void {
     try input.click(s, try input.target(s, .{ .dock = .{ .menu = s.group.? } }));

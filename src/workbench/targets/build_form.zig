@@ -3,6 +3,7 @@
 const std = @import("std");
 const UI = @import("zide_ui");
 const m = @import("../../build/model.zig");
+const dirs = @import("../../build/directories.zig");
 const ui = @import("../interface.zig");
 const Panel = @import("build.zig");
 const App = @import("../app.zig");
@@ -31,7 +32,7 @@ pub fn reset(self: *Form, a: A) void {
 }
 pub fn count(self: *const Form) usize {
     return switch (self.kind) {
-        .arguments => 1,
+        .arguments => if (self.fields[1].path) 2 else 1,
         .custom => 5,
         .roots, .none => 0,
     };
@@ -57,6 +58,11 @@ pub fn begin(self: *Form, layer: *Layer, mode: m.Mode, kind: Kind, edit: ?usize)
                 .custom => "",
             };
             try self.fields[0].set(a, ctx.arguments);
+            if (ctx.managed_variant) {
+                self.fields[1].path = true;
+                self.fields[1].placeholder = dirs.defaultName(ctx.config);
+                try self.fields[1].set(a, dirs.value(b.settings, ctx.root, ctx.config));
+            }
         },
         .custom => {
             const data: m.Custom = if (edit) |i| b.settings.commands[i] else .{
@@ -76,7 +82,10 @@ pub fn begin(self: *Form, layer: *Layer, mode: m.Mode, kind: Kind, edit: ?usize)
 }
 pub fn browse(self: *Form, app: *App) !void {
     const dir = self.fields[1].value();
-    const initial = if (path.isAbsolute(dir)) dir else app.layer.workingDirectory();
+    const root = if (self.kind == .arguments) (app.layer.builds.current() orelse return error.NoBuildEntry).root else app.layer.workingDirectory();
+    const resolved = try path.resolveAlloc(app.allocator, &.{ root, dir });
+    defer app.allocator.free(resolved);
+    const initial = if (std.Io.Dir.cwd().statFile(app.process.io, resolved, .{})) |info| (if (info.kind == .directory) resolved else root) else |_| root;
     const picked = (try Dialogs.launchPath(app, initial, false)) orelse return;
     defer app.allocator.free(picked);
     try self.fields[1].set(app.allocator, picked);
@@ -168,7 +177,15 @@ pub fn submit(self: *Form, app: *App) !void {
             } else settings.commands = try std.mem.concat(a, m.Custom, &.{ settings.commands, &.{data} });
         },
         .arguments => {
-            key = (mgr.current() orelse return error.NoBuildEntry).key;
+            const ctx = mgr.current() orelse return error.NoBuildEntry;
+            key = ctx.key;
+            if (self.fields[1].path) {
+                key = dirs.change(a, app.process.io, &settings, ctx, self.fields[1].value()) catch |err| switch (err) {
+                    error.InvalidBuildDirectory, error.NotDir => return app.tell(true, "请选择独立的构建目录", .{}),
+                    error.BuildDirectoryInUse => return app.tell(true, "构建目录已用于其他项目或配置", .{}),
+                    else => return err,
+                };
+            }
             var opts: std.ArrayList(m.Options) = .empty;
             for (settings.options) |opt| if (!m.eq(opt.key, key)) try opts.append(a, opt);
             const args = std.mem.trim(u8, self.fields[0].value(), " \t");
@@ -228,11 +245,12 @@ pub fn paint(self: *Form, panel: *Panel, c: ui.Canvas, b: ui.Rect, layer: *Layer
         const box = rect(x, line + 21, @max(0, w - (if (i == 1) @as(f32, 46) else 12)), 29);
         if (c.interactive) self.bounds[i] = box;
         if (line > ui.bottom(view) or line + 55 < view.y) continue;
-        try area.label(rect(x + 2, line, w, 18), if (self.kind == .arguments) c.tr("附加参数") else c.tr(labels[i]), 12, colors.sub);
+        const title_text = if (self.kind != .arguments) c.tr(labels[i]) else if (i == 1) c.tr("构建目录") else c.tr("附加参数");
+        try area.label(rect(x + 2, line, w, 18), title_text, 12, colors.sub);
         var state = try area.state(box, panel.action(.{ .field = i }), "");
         state.focused = panel.focused and active and self.current == i;
         try self.fields[i].paint(area, box, state);
-        if (i == 1) try area.flatTool(rect(ui.right(box) + 3, box.y, 30, 28), panel.action(.browse), .folder_open, c.tr("选择工作目录"), false);
+        if (i == 1) try area.flatTool(rect(ui.right(box) + 3, box.y, 30, 28), panel.action(.browse), .folder_open, c.tr(if (self.kind == .arguments) "选择构建目录" else "选择工作目录"), false);
     }
     const button = @min(96, w * 0.45);
     const bottom = ui.bottom(b) - 41;

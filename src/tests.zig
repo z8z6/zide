@@ -102,6 +102,10 @@ test {
     _ = @import("workbench/layout/panels.zig");
     _ = @import("workbench/layout/views.zig");
     _ = @import("editor/workspace.zig");
+    _ = @import("editor/last_workspace.zig");
+    _ = @import("editor/project_problems.zig");
+    _ = @import("editor/compiler_diagnostics.zig");
+    _ = @import("lsp/project_checks.zig");
     _ = @import("editor/syntax.zig");
     _ = @import("editor/colors.zig");
     _ = @import("editor/document.zig");

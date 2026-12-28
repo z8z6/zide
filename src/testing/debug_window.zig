@@ -13,6 +13,7 @@ var source_line: usize = 0;
 var pc: u64 = 0;
 var caller_pos: usize = 0;
 var source_tab: usize = 0;
+var caller_depth: usize = 0;
 
 fn click(s: *App.Surface, action: ui.Action) !void {
     try events.click(s, try events.target(s, action));
@@ -161,7 +162,7 @@ pub fn exercise(app: *App) !void {
         12 => {
             if (!stopped(session)) return;
             if (pc == session.frame().?.pc) return error.StaleInstruction;
-            try events.key(s, api.VK_F10, .{});
+            try events.key(s, api.VK_F8, .{});
         },
         13 => {
             if (!stopped(session)) return;
@@ -212,12 +213,34 @@ pub fn exercise(app: *App) !void {
             if (panel.no_source or !Session.model.samePath(session.frame().?.source.file, doc.path) or
                 doc.location().row + 1 != source_line) return error.SourceNotRestored;
             if (layer.views.active().jumps.steps.items.len != 0) return error.AutomaticCodeJump;
-            try click(s, .cmd(.debug_stop));
+            // Break immediately before a noinline call, then exercise both
+            // step-in and step-out through the real keyboard dispatch.
+            const call = std.mem.find(u8, doc.text(), "const peak = track.level") orelse return error.InvalidFixture;
+            try session.toggle(doc.path, source_line);
+            source_line = doc.rowAt(call) + 1;
+            try session.toggle(doc.path, source_line);
+            try events.key(s, api.VK_F5, .{ .control = true, .shift = true });
         },
         21 => {
+            if (!stopped(session)) return;
+            if (session.frame().?.source.line != source_line) return error.WrongCaller;
+            caller_depth = session.frames.len;
+            try events.key(s, api.VK_F7, .{});
+        },
+        22 => {
+            if (!stopped(session)) return;
+            if (session.frames.len <= caller_depth or std.mem.find(u8, session.frame().?.name, "level") == null) return error.DidNotStepInto;
+            try events.key(s, api.VK_F8, .{ .shift = true });
+        },
+        23 => {
+            if (!stopped(session)) return;
+            if (session.frames.len != caller_depth or std.mem.find(u8, session.frame().?.name, "mix") == null) return error.DidNotStepOut;
+            try click(s, .cmd(.debug_stop));
+        },
+        24 => {
             if (session.adapter != null) return;
             if (session.frame() != null or session.disassembly.current != null) return error.StaleDebugFrame;
-            std.debug.print("LLDB native source, frame, inline values, automatic assembly fallback, registers, stepping, exit, restart and stop OK\n", .{});
+            std.debug.print("LLDB source, inline values, automatic assembly fallback, F8, F7, Shift+F8, exit, restart and stop OK\n", .{});
             return app.command(.quit);
         },
         else => unreachable,

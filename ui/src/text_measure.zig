@@ -55,6 +55,7 @@ pub fn lineEnd(self: Font, text: []const u8, room: f32) usize {
     var split: usize = 0;
     var width_used: f32 = 0;
     while (end < text.len) {
+        if (text[end] == '\n' or text[end] == '\r') break;
         const next = columns.next(text, end);
         const cp = std.unicode.utf8Decode(text[end..next]) catch return end;
         width_used += self.advance(cp);
@@ -63,6 +64,28 @@ pub fn lineEnd(self: Font, text: []const u8, room: f32) usize {
         end = next;
     }
     return end;
+}
+
+/// Consume one visual line. Keep indentation and blank lines, treating CRLF
+/// as one hard break. Make progress even when the first glyph is too wide.
+pub fn takeLine(self: Font, remaining: *[]const u8, room: f32) []const u8 {
+    const text = remaining.*;
+    var end = self.lineEnd(text, room);
+    if (end == 0 and text.len != 0 and text[0] != '\r' and text[0] != '\n') end = columns.next(text, 0);
+    var next = end;
+    if (next < text.len and text[next] == '\r') next += 1;
+    if (next < text.len and text[next] == '\n') next += 1;
+    remaining.* = text[next..];
+    return text[0..end];
+}
+
+test "hard breaks, soft wrapping, indentation and very narrow UTF-8 lines" {
+    const font = Font{ .metrics = null, .face = .code, .size = 12, .scale = 1 };
+    var rest: []const u8 = "abcde\r\n\r\n  勘误\n😀\rX";
+    for ([_][]const u8{ "abc", "de", "", "  勘误", "😀", "X" }, [_]f32{ 3, 3, 3, 8, 0, 1 }) |expected, cells| {
+        try std.testing.expectEqualStrings(expected, font.takeLine(&rest, font.width("M") * cells + 0.01));
+    }
+    try std.testing.expectEqual(0, rest.len);
 }
 
 /// Keep both ends of filenames and disambiguating paths. Preserve a whole

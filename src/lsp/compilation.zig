@@ -145,8 +145,10 @@ fn withPaths(a: Allocator, opts: Options, bytes: []const u8) ![]const u8 {
 }
 
 /// Common lookup order for the language server and record layout reader.
-pub fn searchDirs(a: Allocator, root: []const u8) ![4][]const u8 {
-    return .{ root, try path.join(a, &.{ root, "build" }), try path.join(a, &.{ root, ".zide" }), try path.resolveAlloc(a, &.{ root, "..", "build" }) };
+pub fn searchDirs(a: Allocator, io: std.Io, root: []const u8) ![6][]const u8 {
+    const variants = try @import("../build/directories.zig").searchOrder(a, io, root);
+    // Keep the shared parent database last. It needs filtering by root.
+    return .{ root, variants[0], variants[1], try path.join(a, &.{ root, "build" }), try path.join(a, &.{ root, ".zide" }), try path.resolveAlloc(a, &.{ root, "..", "build" }) };
 }
 
 /// Mirror the database, never write a .cache folder in somebody else's build.
@@ -154,7 +156,7 @@ pub fn searchDirs(a: Allocator, root: []const u8) ![4][]const u8 {
 pub fn prepare(a: Allocator, io: std.Io, opts: Options, cache: []const u8) !?[]const u8 {
     const cwd = Dir.cwd();
     const explicit = opts.explicit;
-    const dirs = try searchDirs(a, opts.root);
+    const dirs = try searchDirs(a, io, opts.root);
     const target = try path.join(a, &.{ cache, "compile_commands.json" });
     const stamp = try path.join(a, &.{ cache, "source.key" });
     for (dirs, 0..) |directory, i| {
@@ -172,7 +174,7 @@ pub fn prepare(a: Allocator, io: std.Io, opts: Options, cache: []const u8) !?[]c
             if (std.mem.eql(u8, last, key) and (if (cwd.statFile(io, target, .{})) |existing| existing.kind == .file else |_| false)) return source;
         } else |_| {}
         const raw = try cwd.readFileAlloc(io, source, a, .limited(512 * 1024 * 1024));
-        const data = if (i == 3) (try subset(a, opts.root, raw) orelse continue) else raw;
+        const data = if (i == dirs.len - 1) (try subset(a, opts.root, raw) orelse continue) else raw;
         try writeChanged(io, a, target, try withPaths(a, opts, data));
         try writeChanged(io, a, stamp, key);
         return source;
@@ -272,6 +274,30 @@ fn infer(a: Allocator, io: std.Io, opts: Options, target: []const u8) !void {
     }
     try w.writeByte(']');
     try writeChanged(io, a, target, out.written());
+}
+
+test "a managed CMake build exposes its real compiler flags in default and custom directories" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const mirror = try path.join(a, &.{ root, "mirror" });
+    const managed = "build-debug/compile_commands.json";
+    const custom = "native debug/compile_commands.json";
+    for ([_][]const u8{ "mirror", ".zide", "build-debug", "native debug" }) |dir| try tmp.dir.createDirPath(t.io, dir);
+    for ([_][]const u8{ managed, custom }) |name| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data =
+            \\[{"file":"main.cpp","command":"cl.exe /std:c++17 main.cpp"}]
+        });
+    }
+    try t.expectEqualStrings(try path.resolveAlloc(a, &.{ root, managed }), (try prepare(a, t.io, .{ .root = root }, mirror)).?);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".zide/build.json", .data = try std.json.Stringify.valueAlloc(a, .{
+        .directories = .{.{ .root = root, .config = "Debug", .path = "native debug" }},
+    }, .{}) });
+    try t.expectEqualStrings(try path.resolveAlloc(a, &.{ root, custom }), (try prepare(a, t.io, .{ .root = root }, mirror)).?);
 }
 
 test "shared CMake database preserves matching commands and excludes similar prefixes" {

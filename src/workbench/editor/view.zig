@@ -633,7 +633,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             const span = self.cell * f(part.beforeColumn(end_col) -| part.screenColumn(start_col));
             try body.fill(rect(x, y + self.line_height - 3, span, 1.6), shade, 0);
             try c.fill(rect(b.x + 1, y + 4, 2.5, self.line_height - 8), shade, 0);
-            _ = try body.hit(rect(x, y + self.line_height - 6, span, 6), .{ .diagnostic = i }, issue.text());
+            _ = try body.hit(rect(x, y + self.line_height - 6, span, 6), .{ .diagnostic = i }, idx.issueMessage(i));
         }
     }
     if (self.focused) {

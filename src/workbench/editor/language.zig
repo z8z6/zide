@@ -285,6 +285,7 @@ fn handle(app: *App, layer: *Layer, slot: *Manager.Slot, item: *Session.Result, 
     switch (answer) {
         .ready => |details| {
             slot.state = .ready;
+            slot.checks.workspace = details.workspace_diagnostics;
             slot.inlay = details.inlay;
             slot.signatures = details.signatures;
             slot.semantic = details.semantic;
@@ -307,11 +308,30 @@ fn handle(app: *App, layer: *Layer, slot: *Manager.Slot, item: *Session.Result, 
             const doc = &ws.tabs.items[i];
             const current = manager.forDoc(ws, doc) orelse return;
             if (current.session != slot.session) return;
-            if (try Manager.applyDiagnostics(doc, target, list) and visible and ws.active == i) app.desk.invalidate();
+            if (try Manager.applyDiagnostics(doc, target, list)) {
+                // Retain saved results if this tab is closed. A dirty buffer
+                // must never replace diagnostics for its on-disk version.
+                if (!doc.dirty()) try layer.problems.model.publish(ws, doc.path, list);
+                if (visible) app.desk.invalidate();
+            }
+            return;
+        },
+        .project_diagnostics => |reports| {
+            for (reports) |report| {
+                if (ws.findTab(report.path) != null) continue;
+                try layer.problems.model.publish(ws, report.path, report.items);
+            }
+            if (visible and layer.frame.dock.isActive(.problems)) app.desk.invalidate();
             return;
         },
         .failure => |err| if (target.ticket == 0) {
             slot.state = .failed;
+            if (slot.project_only) {
+                std.log.warn("[LSP] {s} project diagnostics unavailable: {s}", .{ server, @errorName(err) });
+                layer.problems.model.incomplete = true;
+                if (visible) app.desk.invalidate();
+                return;
+            }
             if (visible) app.tell(true, "{s} 启动或运行失败 · {s}", .{ server, @errorName(err) }) else app.backgroundError(layer, err);
             return;
         },
@@ -563,6 +583,8 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
     const manager = &self.manager;
     manager.settings = &app.language_settings;
     const visible = layer == app.layer and !app.deck.open;
+    const show_problems = visible and layer.frame.dock.isActive(.problems);
+    if (show_problems and try layer.problems.model.poll(ws)) app.desk.invalidate();
     try pollNative(app, layer, visible);
     try pollRelated(app, layer, visible);
     inspect(app, layer, now, visible);
@@ -574,7 +596,16 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
         return;
     }
     try manager.tick(ws, app.process.environ_map, layer.ordinal, now, visible);
+    const checking = try manager.checkProject(ws, app.process.environ_map, layer.ordinal, now, show_problems);
+    if (layer.problems.model.checking != checking) {
+        layer.problems.model.checking = checking;
+        if (show_problems) app.desk.invalidate();
+    }
     for (manager.slots.items) |*slot| {
+        if (show_problems and (slot.state == .failed or slot.session.progress.incomplete.load(.acquire)) and !layer.problems.model.incomplete) {
+            layer.problems.model.incomplete = true;
+            app.desk.invalidate();
+        }
         const pct = slot.session.progress.percent.load(.acquire);
         if (slot.last_progress != pct) {
             slot.last_progress = pct;

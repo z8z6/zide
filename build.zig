@@ -68,7 +68,11 @@ const WindowTests = struct {
             .visualization, .preferences, .format => b.graph.zig_exe,
             else => "1",
         });
-        if (spec.entry) |path| run.addArg(path);
+        // These two scenarios add ui/ and layouts/ and save the result.
+        // Start each run at the repo even when a previous run saved all three roots.
+        if (id == .main or id == .terminal) {
+            run.addArg(".");
+        } else if (spec.entry) |path| run.addArg(path);
         if (id == .navigation) run.setEnvironmentVariable("ZIDE_PROJECT_CACHE", spec.base ++ "/project-cache");
         switch (id) {
             .lsp, .visualization, .markdown, .format, .llvm, .frames, .navigation => useLanguageServer(b, run, self.server),
@@ -276,7 +280,8 @@ pub fn build(b: *std.Build) void {
     _ = windows.add(.preferences, "Exercise syntax colors, code folding and language paths in the native editor");
     _ = windows.add(.editor, "Verify autosave, wrapping, shortcuts, scrollbars and multi-row tabs");
     _ = windows.add(.format, "Verify global and language indentation, formatters, undo and stale results");
-    _ = windows.add(.entries, "Launch new Zig and C++ programs and tests from the editor and target browser");
+    const entries_window = windows.add(.entries, "Launch new Zig and C++ programs and tests from the editor and target browser");
+    useDebugger(b, entries_window);
     const build_window = windows.add(.build, "Check the shared target dock, launch toolbar, CTest and separate output channels");
     useDebugger(b, build_window);
     _ = windows.add(.project, "Check templates, the nested folder picker and project creation in a new layer");

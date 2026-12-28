@@ -83,6 +83,8 @@ count: usize = 0,
 owner: ?ui.Dock.Id = null,
 target: ui.Dock.Id = ui.Dock.invalid,
 pin_target: ?ui.Dock.Item = null,
+// The asynchronous file index may be replaced while a menu is open.
+browser_path: std.ArrayList(u8) = .empty,
 bounds: ui.Rect = .{},
 matches: usize = 0,
 
@@ -114,6 +116,7 @@ pub fn value(self: *const Overlay) []const u8 {
 pub fn show(self: *Overlay, mode: Mode, origin: ui.Point, time: f32, ws: *Workspace) void {
     self.mode = mode;
     self.pin_target = null;
+    self.browser_path.clearRetainingCapacity();
     Toolbar.show(&self.toolbar, mode);
     if (mode == .notifications) self.notifications.first = 0;
     self.scope = .all;

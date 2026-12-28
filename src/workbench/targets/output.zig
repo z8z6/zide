@@ -66,7 +66,7 @@ pub fn scrollTo(self: *Output, axis: Axis, p: ui.Point, press: bool) void {
     }
 }
 
-pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !void {
+pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, ws: *const @import("../../editor/workspace.zig"), show_info: bool) !void {
     if (b.empty()) return;
     const job = self.current();
     const c = canvas.clipped(b);
@@ -74,7 +74,8 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !voi
     const h: f32 = 29;
     try c.coat(rect(b.x, b.y, b.width, h), colors.bar, 0, 0.65);
     const running = job.future != null;
-    const controls: f32 = if (running) 62 else 34;
+    const count = job.lines.items.len;
+    const controls: f32 = 34 + @as(f32, if (running) 28 else 0) + @as(f32, if (count != 0) 28 else 0);
     const has_info = job.title.len != 0 or job.success != null or job.cancelled or running;
     const trailing = controls + @as(f32, if (has_info) 28 else 0);
     const width = @min(192, @max(0, b.width - trailing - 13));
@@ -90,11 +91,11 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !voi
         const state = if (running) c.tr("正在执行…") else if (job.cancelled) c.tr("已停止") else if (job.success) |ok| if (ok) c.tr("任务完成") else c.tr("任务失败") else "";
         try Info.line(c, r, state, job.title);
     }
-    if (running) try c.flatTool(rect(right(b) - 59, b.y + 3, 24, 23), .cmd(.stop_task), .stop, c.tr("停止当前任务"), false);
+    if (running) try c.flatTool(rect(right(b) - controls + 2, b.y + 3, 24, 23), .cmd(.stop_task), .stop, c.tr("停止当前任务"), false);
+    if (count != 0) try c.flatTool(rect(right(b) - 60, b.y + 3, 24, 23), .copy_output, .copy, c.tr("复制全部输出"), false);
     try c.flatTool(rect(right(b) - 32, b.y + 3, 24, 23), .cmd(.clear_output), .clear_list, c.tr("清空输出"), false);
     if (running and !c.controls.reduce_motion) try c.material(rect(b.x, b.y + h - 2, b.width, 8), colors.accent, 0, .filament, 2);
 
-    const count = job.lines.items.len;
     if (count == 0) {
         try c.icon(rect(b.x + 16, area.body.y + 13, 20, 24), .log, 15, c.list.theme.iconColor(.log));
         return c.label(rect(b.x + 45, area.body.y + 13, b.width - 61, 24), if (running) c.tr("等待任务输出…") else switch (self.tab) {
@@ -104,7 +105,7 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !voi
         }, 12.7, colors.sub);
     }
 
-    const text_width = @max(1, b.width - 60);
+    const text_width = @max(1, b.width - 34);
     const extent = f(job.longest) * c.font(.code, size).width("M") + 2;
     const rows = rect(b.x, area.body.y + 5, b.width, area.body.height - 5 - @as(f32, if (extent > text_width) 11 else 0));
     if (rows.empty()) return;
@@ -128,13 +129,18 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !voi
     for (first..@min(count, first + page + 1)) |i| {
         const y = rows.y + f(i - first) * row_height;
         if (y >= ui.bottom(rows)) break;
-        const r = rect(b.x + 8, y, b.width - 20, row_height);
         const row = job.lines.items[i];
         const failed = std.ascii.findIgnoreCase(row, "error:") != null or (i + 1 == count and job.success == false and !job.cancelled);
-        const tint = if (failed) colors.red else if (i + 1 == count and job.success == true) colors.success else if (std.mem.startsWith(u8, row, "$ ")) colors.sky else colors.sub;
-        const heat = try content.listItem(&highlight, r, .{ .copy_output = i }, c.tr("点击复制"));
+        const source = job.diagnostics.at(ws, i);
+        if (source != null) {
+            _ = try content.listItem(&highlight, rect(b.x + 8, y, b.width - 20, row_height), .{ .jump_output = i }, c.tr("跳转到问题位置"));
+        }
+        const tint = if (source) |issue| switch (issue.severity) {
+            .err => colors.red,
+            .warning => colors.gold,
+            .info => colors.sky,
+        } else if (failed) colors.red else if (i + 1 == count and job.success == true) colors.success else if (std.mem.startsWith(u8, row, "$ ")) colors.sky else colors.sub;
         try text.code(rect(b.x + 18 - left, y, text_width + left, row_height), row, size, tint);
-        if (failed or heat > 0) try content.icon(rect(right(r) - 26, y, 22, 22), .copy, 13, ui.mix(colors.muted, colors.ink, heat));
     }
     try highlight.paint();
 }

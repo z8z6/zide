@@ -36,6 +36,8 @@ fn failed(app: *App, doc: *Doc, err: anyerror) void {
 fn finishLocal(app: *App, layer: *Layer, doc: *Doc, wait: bool) void {
     if (!(doc.autosave.finish(doc, wait) catch |err| return failed(app, doc, err))) return;
     layer.builds.saved(doc.name());
+    layer.output.build.diagnostics.invalidate(&layer.ws, doc.path);
+    layer.problems.model.saved(&layer.ws, doc) catch |err| app.backgroundError(layer, err);
     app.last_title = null;
     layer.preview_theme = null;
     app.desk.invalidate();
@@ -175,7 +177,11 @@ fn saveDocument(app: *App, layer: *Layer, i: usize, save_as: bool, announce: boo
         app.tell(false, "正在保存远程文件…", .{});
         return false;
     }
-    if (layer.ws.remote() == null) layer.builds.saved(doc.name());
+    if (layer.ws.remote() == null) {
+        layer.builds.saved(doc.name());
+        layer.output.build.diagnostics.invalidate(&layer.ws, doc.path);
+        try layer.problems.model.saved(&layer.ws, doc);
+    }
     if (announce) {
         app.tell(false, "已保存   {s}", .{doc.name()});
         app.cue(.confirm);

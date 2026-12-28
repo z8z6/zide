@@ -63,6 +63,7 @@ pub const Command = enum {
     graph_in,
     graph_out,
     copy_path,
+    copy_browser_path,
     toggle_details,
     more,
     commands,

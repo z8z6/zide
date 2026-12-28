@@ -469,7 +469,6 @@ pub fn act(self: *Panel, app: *App, op: Op) anyerror!void {
             var tmp = std.heap.ArenaAllocator.init(app.allocator);
             defer tmp.deinit();
             try app.put_text(app.window, app.allocator, try self.preview(tmp.allocator(), layer));
-            app.tell(false, "已复制命令", .{});
         },
         .stop => {
             const selected = self.selectedItem(layer);

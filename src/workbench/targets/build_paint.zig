@@ -167,7 +167,9 @@ fn heading(p: *Panel, c: C, b: R, ctx: m.Context, compact: bool) !f32 {
     try pathRow(c, rect(b.x + 2, y, b.width - 4, 19), c.tr("源码根目录"), ctx.root);
     y += 19;
     if (ctx.binary.len > 0) {
-        try pathRow(c, rect(b.x + 2, y, b.width - 4, 19), c.tr("构建目录"), ctx.binary);
+        const row = rect(b.x + 2, y, b.width - 4, 19);
+        try pathRow(c, row, c.tr("构建目录"), ctx.binary);
+        if (ctx.managed_variant) _ = try c.hit(row, p.action(.edit), ctx.binary);
         y += 19;
     }
     if (ctx.projects.len > 0 and b.height > 320) {

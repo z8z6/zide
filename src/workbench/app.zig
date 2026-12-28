@@ -110,6 +110,7 @@ pub fn run(process: std.process.Init, window: *Window, gpu: *const Vulkan.Contex
     defer app.desk.deinit();
     defer app.toasts.deinit(a);
     defer app.overlay.toolbar.deinit(a);
+    defer app.overlay.browser_path.deinit(a);
     defer app.overlay.format_prompt.field.deinit(a);
     app.bind(&app.desk.main);
     app.desk.primary.timer = Vulkan.Timestamps.init(gpu);
@@ -155,6 +156,13 @@ pub fn run(process: std.process.Init, window: *Window, gpu: *const Vulkan.Contex
     try window.startTimer(animation_timer, 10);
     defer window.stopTimer(animation_timer);
     try window.runWithIdle(&app, onEvent, onIdle);
+    app.rememberWorkspace();
+}
+
+fn rememberWorkspace(self: *Self) void {
+    @import("../editor/last_workspace.zig").remember(&self.layer.ws, self.layers.storage.dir(.config)) catch |err| {
+        std.log.warn("Could not remember the last workspace: {s}", .{@errorName(err)});
+    };
 }
 
 /// Global UI setting. Invalidate both live windows and cached layer previews.
@@ -742,7 +750,18 @@ pub fn dockMenu(self: *Self, id: Dock.Id, p: ui.Point) void {
     const n = &self.layer.frame.dock.nodes[id];
     const item = n.kind.tabs.current;
     if (item.document() == null) self.overlay.pin_target = item;
-    Toolbar.dockMenu(&self.overlay.toolbar, n.floating != null, item.document() == null);
+    const kind: Toolbar.DockKind = if (item.document()) |index| blk: {
+        const doc = &self.layer.ws.tabs.items[index];
+        break :blk if (doc.start_page or doc.untitled) .draft else .document;
+    } else .tool;
+    Toolbar.dockMenu(&self.overlay.toolbar, n.floating != null, kind);
+}
+pub fn browserMenu(self: *Self, action: ui.Action, p: ui.Point) !void {
+    const ws = &self.layer.ws;
+    const path = Browser.contextPath(ws, action) orelse return;
+    self.openOverlay(.dock, p);
+    try self.overlay.browser_path.appendSlice(self.allocator, path);
+    Toolbar.browserMenu(&self.overlay.toolbar);
 }
 pub fn statusMenu(self: *Self, item: Item, p: ui.Point) void {
     self.openOverlay(.dock, p);
@@ -819,10 +838,8 @@ fn navigateGraph(self: *Self, hit: Graph.Hit) !void {
     self.tell(false, "{s} 不在当前项目的文件索引中", .{name});
     if (!self.layer.frame.dock.isActive(.doc(self.layer.ws.active))) self.selectItem(.doc(self.layer.ws.active));
 }
-fn copyMessage(self: *Self, message: []const u8, comptime title: []const u8) !void {
+fn copyText(self: *Self, message: []const u8) !void {
     try self.put_text(self.window, self.allocator, message);
-    // Acknowledgement is transient and must not move the history row just clicked.
-    self.toasts.push(ui.i18n.text(title), false);
 }
 
 pub fn act(self: *Self, action: Action) anyerror!void {
@@ -992,29 +1009,54 @@ pub fn act(self: *Self, action: Action) anyerror!void {
             try self.layer.jumpTo(doc.startOf(doc.bookmarks.items[i]));
             self.selectItem(.doc(ws.active));
         },
-        .diagnostic, .copy_issue => |i| {
+        .diagnostic => |i| {
             if (doc.index.revision != doc.revision or i >= doc.index.issues.items.len) return;
-            try self.copyMessage(doc.index.issueMessage(i), "已复制报错信息");
+            try self.copyText(doc.index.issueMessage(i));
         },
+        .copy_issue => |i| {
+            const item = self.layer.problems.model.at(i) orelse return;
+            try self.copyText(item.message);
+        },
+        .refresh_problems => {
+            self.layer.problems.model.refresh = true;
+            self.layer.problems.model.incomplete = false;
+            self.layer.language.manager.refreshProject();
+        },
+        .problems_scroll => {},
         .output_scroll => {},
         .output_tab => |tab| self.layer.output.tab = tab,
-        .copy_output => |i| {
-            const lines = self.layer.output.current().lines.items;
-            if (i >= lines.len) return;
-            try self.copyMessage(lines[i], "已复制输出");
+        .copy_output => {
+            const job = self.layer.output.current();
+            if (job.lines.items.len == 0) return;
+            const text = try job.outputText(self.allocator);
+            defer self.allocator.free(text);
+            try self.copyText(text);
         },
         .copy_notification => |i| {
             const history = &self.overlay.notifications;
             if (i >= history.count or !history.at(i).failed) return;
-            try self.copyMessage(history.at(i).text(), "已复制报错信息");
+            try self.copyText(history.at(i).text());
         },
-        .issue => |i| {
-            try ws.update();
-            if (i >= ws.doc().index.issues.items.len) return;
-            const issue = ws.doc().index.issues.items[i];
-            try self.layer.jumpTo(doc.at(issue.row, issue.col));
-            self.selectItem(.doc(ws.active));
-            self.tell(true, "{s}", .{doc.index.issueMessage(i)});
+        .issue, .jump_output => |i| {
+            const item = if (action == .issue)
+                self.layer.problems.model.at(i) orelse return
+            else
+                self.layer.output.current().diagnostics.at(ws, i) orelse return;
+            switch (item.unit) {
+                .utf16 => try self.openFileAt(item.path, .{ .definition = .{ .line = item.row, .character = item.col } }),
+                .byte => try self.openFileAt(item.path, .{ .match = .{ .row = item.row, .col = item.col } }),
+                .visual => {
+                    const from = JumpPoint.capture(doc);
+                    if (item.uid) |uid| {
+                        const tab = ws.findUid(uid) orelse return;
+                        if (ws.tabs.items[tab].revision != item.revision) return;
+                        self.selectItem(.doc(tab));
+                    } else try self.openFile(item.path);
+                    const dest = ws.doc();
+                    dest.jump(dest.at(@min(item.row, dest.lineCount() -| 1), item.col));
+                    try self.layer.rememberJump(from);
+                },
+            }
         },
         .gutter => |i| try doc.toggleMark(i),
         .related => |i| try Language.related(self, i),
@@ -1365,7 +1407,7 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
         .explorer, .outline, .bookmarks, .details, .graph, .output, .problems, .reveal_file => {
             self.selectItem(if (cmd == .reveal_file) .browser else Item.fromCommand(cmd).?);
             if (cmd == .reveal_file) Browser.locate(&self.layer.browser, ws);
-            if (cmd == .problems) self.layer.issue_scroll = 0;
+            if (cmd == .problems) self.layer.problems.scroll.offset = 0;
         },
         .refresh => {
             try self.layer.refreshFiles();
@@ -1385,8 +1427,10 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
             self.layer.inspector.symbol_first = 0;
         },
         .copy_path => {
-            try self.put_text(self.window, self.allocator, doc.path);
-            self.tell(false, "已复制文件路径", .{});
+            if (!doc.untitled and !doc.start_page) try self.copyText(doc.path);
+        },
+        .copy_browser_path => {
+            if (overlay.browser_path.items.len != 0) try self.copyText(overlay.browser_path.items);
         },
         .toggle_details => self.layer.inspector.details_open = !self.layer.inspector.details_open,
         .expand_outline => self.layer.inspector.expanded = !self.layer.inspector.expanded,
@@ -1550,6 +1594,7 @@ fn switchLayer(self: *Self, now: f32) !void {
     self.desk.closeTools();
     self.deck.enter(&self.layers, old, target, self.theme, now, old.view.reduced or request.remove);
     target.view.reduced = old.view.reduced;
+    if (target.ws.remote() != null and !request.remove) self.rememberWorkspace();
     self.layer = target;
     if (request.remove) self.retireLayer(old);
     self.overlay.close();

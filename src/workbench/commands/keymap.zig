@@ -152,7 +152,7 @@ pub fn jsonParse(a: std.mem.Allocator, source: anytype, options: std.json.ParseO
     }
     // A new default must not wipe an existing user's unrelated shortcuts.
     // Let an explicitly assigned key win over a newly introduced binding.
-    for ([_]Command{ .duplicate_line, .word_wrap, .prev_layer, .next_layer, .prev_view, .next_view, .jump_back, .jump_forward, .run_target }) |cmd| {
+    for ([_]Command{ .duplicate_line, .word_wrap, .prev_layer, .next_layer, .prev_view, .next_view, .jump_back, .jump_forward, .run_target, .debug_over, .debug_into, .debug_out, .check, .performance }) |cmd| {
         if (object.object.get(@tagName(cmd)) != null) continue;
         const i = indexOf(cmd).?;
         if (map.conflict(i, defaults[i]) != null) map.values[i] = .{};
@@ -187,6 +187,24 @@ test "global shortcuts, aliases, collisions and text protection" {
     try t.expectEqual(.smaller, map.lookup(Chord.parse("Ctrl+Wheel Down").?).?);
     for ([_][]const u8{ "Ctrl+Num +", "Ctrl+Num -", "Ctrl++", "Ctrl+-", "Wheel Up", "Wheel Down" }) |s| try t.expect(map.lookup(Chord.parse(s).?) == null);
     for ([_][]const u8{ "C", "Shift+T", "F6", "Ctrl+Alt+1", "Alt+Up", "Alt+F4" }) |s| try t.expect(!allowed(Chord.parse(s).?));
+}
+
+test "source steps and breakpoint keys are distinct and preserve customized bindings" {
+    const t = std.testing;
+    const map = Keymap{};
+    try t.expectEqual(.debug_over, map.lookup(Chord.parse("F8").?).?);
+    try t.expectEqual(.debug_into, map.lookup(Chord.parse("F7").?).?);
+    try t.expectEqual(.debug_out, map.lookup(Chord.parse("Shift+F8").?).?);
+    try t.expectEqual(.debug_breakpoint, map.lookup(Chord.parse("Ctrl+F8").?).?);
+    try t.expectEqual(.check, map.lookup(Chord.parse("Ctrl+F7").?).?);
+    try t.expectEqual(.performance, map.lookup(Chord.parse("F10").?).?);
+    const custom = try std.json.parseFromSlice(Keymap, t.allocator,
+        \\{"debug_into":"Alt+F7","open":"Shift+F8","save":"Ctrl+F7"}
+    , .{});
+    defer custom.deinit();
+    try t.expectEqual(.debug_into, custom.value.lookup(Chord.parse("Alt+F7").?).?);
+    try t.expectEqual(.open, custom.value.lookup(Chord.parse("Shift+F8").?).?);
+    try t.expectEqual(.save, custom.value.lookup(Chord.parse("Ctrl+F7").?).?);
 }
 
 test "keymap preferences persist only changes by name, accept swaps and tolerate unknown actions" {

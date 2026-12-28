@@ -15,6 +15,7 @@ const base = scenario.base;
 const studio = base ++ "/studio";
 const data = scenario.state;
 var with_llvm = false;
+var dir_step: enum { open, edit, saved } = .open;
 var stage: usize = 0;
 var next: f32 = 0;
 var limit: f32 = 60;
@@ -125,6 +126,7 @@ fn select(app: *App, title: m.Str, kind: m.Kind) !void {
     for (catalog.entries.items, 0..) |entry, i| {
         if (entry.kind != kind or !m.eq(entry.title, title)) continue;
         if (kind != .custom and !m.samePath(entry.root, catalog.base)) continue;
+        if (kind == .cmake and (!entry.managed_variant or !m.eq(entry.config, "Debug"))) continue;
         mgr.select(i);
         return;
     }
@@ -231,6 +233,25 @@ pub fn exercise(app: *App, comptime resize: anytype) !void {
         9 => {
             const ctx = mgr.current() orelse return error.MissingSample;
             if (!m.eq(ctx.title, "Sample") or !m.samePath(ctx.root, mgr.book().?.base)) return error.UnsafeTestProject;
+            if (!ctx.managed_variant) return error.MissingBuildDirectory;
+            switch (dir_step) {
+                .open => {
+                    try click(app, .build, .edit);
+                    dir_step = .edit;
+                    next = app.time() + 0.25;
+                    return;
+                },
+                .edit => {
+                    if (builds.form.count() != 2) return error.MissingBuildDirectory;
+                    try input.key(s, api.VK_TAB, .{});
+                    try input.typeText(s, "native output");
+                    try click(app, .build, .save);
+                    dir_step = .saved;
+                    next = app.time() + 0.25;
+                    return;
+                },
+                .saved => if (!m.eq(std.fs.path.basename(ctx.binary), "native output")) return error.DirectoryNotRestored,
+            }
             try click(app, .build, .configure);
         },
         10 => {

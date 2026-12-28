@@ -1,6 +1,7 @@
 //! Passive discovery. No executable or user build script is run here.
 //! Workspace folders are search scopes, never assumed to be build roots.
 const std = @import("std");
+const dirs = @import("directories.zig");
 const m = @import("model.zig");
 const cmake = @import("cmake.zig");
 const presets = @import("presets.zig");
@@ -103,6 +104,12 @@ const Scanner = struct {
             if (!matches) return;
         }
         try self.trees.put(self.tmp, key, {});
+        // Retire only our old generated variants. Their files remain usable
+        // via an explicit build directory, but must not override new defaults.
+        if (m.eq(cache.config, "Debug") or m.eq(cache.config, "Release")) {
+            const old = try dirs.legacy(self.tmp, self.book.base, cache.source, cache.config);
+            if (m.samePath(dir, old) and !m.samePath(dir, try path.resolveAlloc(self.tmp, &.{ cache.source, dirs.value(self.book.settings, cache.source, cache.config) }))) return;
+        }
         const contexts = try cmake.load(self.a, self.io, try self.a.dupe(u8, dir), cache);
         for (contexts) |ctx| {
             try self.book.add(self.a, ctx);
@@ -232,7 +239,18 @@ const Scanner = struct {
         var i: usize = 0;
         while (i < self.profiles.items.len) : (i += 1) {
             var ctx = self.profiles.items[i];
-            if (ctx.binary.len == 0 and ctx.problem.len == 0) {
+            if (ctx.managed_variant) {
+                const raw = dirs.value(self.book.settings, ctx.root, ctx.config);
+                ctx.binary = dirs.resolve(a, ctx.root, raw) catch |err| blk: {
+                    ctx.problem = @errorName(err);
+                    break :blk "";
+                };
+                if (ctx.problem.len == 0) {
+                    var prior = ctx;
+                    prior.binary = try dirs.legacy(self.tmp, self.book.base, ctx.root, ctx.config);
+                    try self.book.settings.rekey(a, try prior.identity(self.tmp), try ctx.identity(a));
+                }
+            } else if (ctx.binary.len == 0 and ctx.problem.len == 0) {
                 const id = std.hash.Wyhash.hash(0, try m.normalized(self.tmp, ctx.root));
                 // Build/test presets share their configure preset's directory.
                 const profile = if (ctx.preset.len != 0) ctx.preset else ctx.profile;
@@ -250,6 +268,7 @@ const Scanner = struct {
                 ctx.config = existing.config;
                 ctx.generator = existing.generator;
                 ctx.make_program = existing.make_program;
+                ctx.msvc_compiler = existing.msvc_compiler;
                 ctx.reply_dir = existing.reply_dir;
                 ctx.targets = existing.targets;
                 ctx.targets_complete = existing.targets_complete;
@@ -395,6 +414,54 @@ test "workspace and build roots are independent, settings round-trip, cache does
         found_nested = true;
     };
     try t.expect(found_nested);
+}
+
+test "managed CMake directories follow each source and migrate launch targets without moving old files" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "repo/engine");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "repo/engine/CMakeLists.txt", .data = "project(Engine)\nadd_executable(app main.cpp)\n" });
+    const repo = try tmp.dir.realPathFileAlloc(t.io, "repo", a);
+    const root = try tmp.dir.realPathFileAlloc(t.io, "repo/engine", a);
+    const scope: Scope = .{ .roots = &.{repo} };
+    const first = try scan(a, t.io, scope);
+    try t.expectEqual(2, first.entries.items.len);
+    const debug = first.entries.items[0];
+    try t.expect(m.samePath(debug.binary, try path.join(a, &.{ root, "build-debug" })));
+    try t.expect(m.samePath(first.entries.items[1].binary, try path.join(a, &.{ root, "build-release" })));
+    var old = debug;
+    old.binary = try dirs.legacy(a, repo, root, "Debug");
+    const legacy_key = try old.identity(a);
+    try Dir.cwd().createDirPath(t.io, old.binary);
+    const cache_file = try path.join(a, &.{ old.binary, "CMakeCache.txt" });
+    try Dir.cwd().writeFile(t.io, .{ .sub_path = cache_file, .data = try std.fmt.allocPrint(a, "CMAKE_HOME_DIRECTORY:INTERNAL={s}\nCMAKE_BUILD_TYPE:STRING=Debug\n", .{root}) });
+    try first.save(a, t.io, .{
+        .active = .{ .key = legacy_key, .target = "app" },
+        .options = &.{.{ .key = legacy_key, .arguments = "-DLOCAL=1" }},
+        .run_configs = .{ .items = &.{.{ .name = "app", .key = legacy_key, .target = "app" }} },
+        .test_configs = .{ .items = &.{.{ .name = "startup", .key = legacy_key }} },
+    });
+    const migrated = try scan(a, t.io, scope);
+    try t.expectEqualStrings(debug.key, migrated.settings.active.key);
+    try t.expect(migrated.find(legacy_key) == null);
+    try t.expect(m.isFile(t.io, cache_file));
+    var settings = migrated.settings;
+    try t.expectError(error.InvalidBuildDirectory, dirs.change(a, t.io, &settings, debug, "."));
+    try t.expectError(error.BuildDirectoryInUse, dirs.change(a, t.io, &settings, debug, "build-release"));
+    const key = try dirs.change(a, t.io, &settings, debug, "../自定义 out");
+    try migrated.save(a, t.io, settings);
+    const updated = try scan(a, t.io, scope);
+    const changed = updated.entries.items[updated.find(key).?];
+    try t.expect(m.samePath(changed.binary, try path.join(a, &.{ repo, "自定义 out" })));
+    try t.expectEqualStrings("-DLOCAL=1", changed.arguments);
+    try t.expectEqualStrings(key, updated.settings.active.key);
+    try t.expectEqualStrings(key, updated.settings.run_configs.items[0].key);
+    try t.expectEqualStrings(key, updated.settings.test_configs.items[0].key);
+    try t.expectEqualStrings(debug.key, try dirs.change(a, t.io, &settings, changed, ""));
 }
 
 test "named workspaces keep separate settings and never overwrite invalid JSON" {

@@ -25,6 +25,10 @@ pub const Clipboard = struct {
         defer len = 0;
         if (len == 0 or !std.mem.eql(u8, bytes[0..len], expected)) return error.BadClipboardText;
     }
+
+    pub fn expectNoWrite() !void {
+        if (len != 0) return error.UnexpectedClipboardWrite;
+    }
 };
 
 pub fn drawnText(s: *const Surface, label: []const u8) bool {
@@ -150,6 +154,14 @@ pub fn target(s: anytype, action: @TypeOf(s.controls).ActionType) !Point {
 }
 pub fn tab(s: *Surface, it: ui.Dock.Item) !Point {
     return target(s, .{ .dock = .{ .tab = it } });
+}
+
+pub fn menuItem(app: *App, s: *Surface, cmd: ui.Command) !Point {
+    const menu = &app.overlay.toolbar;
+    if (menu.isOpen()) for (menu.pages[0].items, 0..) |item, i| {
+        if (item.cmd == cmd) return target(s, .{ .toolbar = .{ .row = .{ .level = 0, .index = i } } });
+    };
+    return error.MissingWindowAction;
 }
 
 pub fn move(s: *Surface, p: Point) !void {

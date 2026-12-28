@@ -467,14 +467,12 @@ pub fn Toolkit(comptime Action: type) type {
                 var count: usize = 0;
                 var width: f32 = 0;
                 var rest = value;
-                while (rest.len != 0) {
-                    const n = metrics.lineEnd(rest, room);
-                    if (n == 0 or count + 1 == lines.len) {
-                        lines[count] = try metrics.fit(c.scratch, rest, room);
-                        rest = "";
-                    } else {
-                        lines[count] = rest[0..n];
-                        rest = rest[n..];
+                while (rest.len != 0 and count < lines.len) {
+                    const part = metrics.takeLine(&rest, room);
+                    lines[count] = part;
+                    if (count + 1 == lines.len and rest.len != 0) {
+                        const prefix = metrics.lineEnd(part, room - metrics.width("…"));
+                        lines[count] = try c.format("{s}…", .{part[0..prefix]});
                     }
                     width = @max(width, metrics.width(lines[count]));
                     count += 1;

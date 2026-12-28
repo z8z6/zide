@@ -181,6 +181,7 @@ pub fn make(a: A, book: *const m.Catalog, ctx: m.Context, op: Action, item: ?m.T
         .cwd = ctx.root,
         .argv = list.items,
         .purpose = op.purpose(),
+        .msvc_compiler = if (ctx.kind == .cmake and (op == .configure or op == .build)) ctx.msvc_compiler else "",
         .title = try std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}", .{ ctx.title, if (ctx.profile.len != 0) " · " else "", ctx.profile, if (t.name.len != 0 and ctx.kind != .custom) " / " else "", if (ctx.kind == .custom) "" else t.name }),
     };
 }
@@ -270,7 +271,17 @@ pub fn prepare(a: A, io: Io, env: *const std.process.Environ.Map, book: *const m
         if (ctx.kind != .custom) return error.MissingToolchainProgram;
         return error.FileNotFound;
     }
-    if (ctx.kind == .cmake and op == .configure) try cmake.query(a, io, ctx);
+    if (ctx.kind == .cmake and op == .configure) {
+        if (ctx.managed_variant) try @import("directories.zig").validate(a, io, ctx.root, ctx.config, ctx.binary);
+        // Let clangd and class-layout inspection see the actual compiler,
+        // defines and include paths chosen for this new Ninja build tree.
+        if (ctx.managed_variant and !ctx.configured and env.get("CMAKE_EXPORT_COMPILE_COMMANDS") == null and
+            std.mem.find(u8, ctx.arguments, "CMAKE_EXPORT_COMPILE_COMMANDS") == null)
+        {
+            cmd.argv = try std.mem.concat(a, Str, &.{ cmd.argv, &.{"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"} });
+        }
+        try cmake.query(a, io, ctx);
+    }
     if (ctx.kind == .cmake and op == .run) {
         const file = try cmake.executable(a, io, ctx, t.?);
         if (!m.isFile(io, file)) return error.BuildTargetFirst;

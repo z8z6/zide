@@ -128,42 +128,38 @@ test "tool selection resolves bare names without redirecting explicit executable
     try t.expect(std.mem.find(u8, env.get("PATH").?, "E:/ide") == null);
 }
 
-/// Only a first, plain Ninja configuration can opt into Zig's C drivers.
-/// CMake's cached compiler, presets, toolchain files and explicit choices win.
-/// Run the PATH lookup on the build worker, never when painting or opening.
+/// Only select a compiler during the first plain Ninja configuration. A
+/// previously configured Ninja tree needs the same INCLUDE/LIB on every
+/// build. Never infer a C or C++ toolchain from the presence of Zig.
 pub fn configureDrivers(io: std.Io, env: *Env, cmd: m.Command) !void {
-    if (cmd.purpose != .configure or env.get("CMAKE_TOOLCHAIN_FILE") != null or env.get("CC") != null or env.get("CXX") != null) return;
-    var ninja = false;
-    for (cmd.argv, 0..) |arg, i| {
-        if (m.eq(arg, "--preset") or m.eq(arg, "--toolchain") or std.mem.find(u8, arg, "CMAKE_TOOLCHAIN_FILE") != null or
-            std.mem.find(u8, arg, "CMAKE_C_COMPILER") != null or std.mem.find(u8, arg, "CMAKE_CXX_COMPILER") != null) return;
-        if (m.eq(arg, "-G") and i + 1 < cmd.argv.len and m.eq(cmd.argv[i + 1], "Ninja")) ninja = true;
-    }
-    if (!ninja) return;
+    const msvc = @import("msvc.zig");
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var zig: ?Str = null;
-    var dirs = std.mem.tokenizeScalar(u8, env.get("PATH") orelse return, ';');
-    while (dirs.next()) |raw| {
-        const dir = std.mem.trim(u8, raw, " \"");
-        if (!path.isAbsolute(dir) or std.mem.startsWith(u8, dir, "\\\\")) continue;
-        for ([_]Str{ "cl.exe", "clang.exe", "clang++.exe", "clang-cl.exe", "g++.exe", "gcc.exe", "c++.exe", "cc.exe", "icx.exe" }) |exe|
-            if (m.isFile(io, try path.join(a, &.{ dir, exe }))) return;
-        if (zig == null) {
-            const file = try path.join(a, &.{ dir, "zig.exe" });
-            if (m.isFile(io, file)) zig = file;
-        }
+    if (cmd.msvc_compiler.len > 0) {
+        _ = try msvc.apply(a, io, env, cmd.msvc_compiler, false);
+        return;
     }
-    // CMake parses CC/CXX as a program plus arguments. Backslashes are
-    // escapes in this form, including inside a quoted Windows path.
-    const tool = try a.dupe(u8, zig orelse return);
-    std.mem.replaceScalar(u8, tool, '\\', '/');
-    try env.put("CC", try std.fmt.allocPrint(a, "\"{s}\" cc", .{tool}));
-    try env.put("CXX", try std.fmt.allocPrint(a, "\"{s}\" c++", .{tool}));
+    if (cmd.purpose != .configure or env.get("CMAKE_TOOLCHAIN_FILE") != null) return;
+    var ninja = false;
+    var driver = env.get("CXX") orelse env.get("CC");
+    for (cmd.argv, 0..) |arg, i| {
+        if (m.eq(arg, "--preset") or m.eq(arg, "--toolchain") or std.mem.find(u8, arg, "CMAKE_TOOLCHAIN_FILE") != null) return;
+        if (std.mem.find(u8, arg, "CMAKE_C_COMPILER") != null or std.mem.find(u8, arg, "CMAKE_CXX_COMPILER") != null) {
+            const equals = std.mem.findScalar(u8, arg, '=') orelse return;
+            driver = arg[equals + 1 ..];
+        }
+        if (m.eq(arg, "-G") and i + 1 < cmd.argv.len and m.eq(cmd.argv[i + 1], "Ninja")) ninja = true;
+    }
+    if (!ninja) return;
+    if (driver) |explicit| {
+        if (msvc.isDriver(explicit)) _ = try msvc.apply(a, io, env, explicit, false);
+        return;
+    }
+    _ = try msvc.apply(a, io, env, "", true);
 }
 
-test "Zig drivers are a last resort for fresh Ninja projects only" {
+test "CMake respects explicit compilers, presets, and cached trees even with Zig on PATH" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -173,20 +169,25 @@ test "Zig drivers are a last resort for fresh Ninja projects only" {
     var env = Env.init(t.allocator);
     defer env.deinit();
     try env.put("PATH", dir);
-    const cmd = m.Command{ .purpose = .configure, .cwd = dir, .argv = &.{ "cmake", "-S", ".", "-G", "Ninja" } };
-    var preset = cmd;
-    preset.argv = &.{ "cmake", "--preset", "local" };
-    try configureDrivers(t.io, &env, preset);
-    try t.expect(env.get("CC") == null);
+    var cmd = m.Command{ .purpose = .configure, .cwd = dir, .argv = &.{} };
+    for ([_]m.Strings{
+        &.{ "cmake", "--preset", "local" },
+        &.{ "cmake", "-S", ".", "-B", "cached" },
+        &.{ "cmake", "-G", "Ninja", "-DCMAKE_CXX_COMPILER=custom++" },
+        &.{ "cmake", "-G", "Ninja", "--toolchain", "local.cmake" },
+    }) |args| {
+        cmd.argv = args;
+        try configureDrivers(t.io, &env, cmd);
+        try t.expect(env.get("CC") == null and env.get("CXX") == null);
+    }
+    cmd.argv = &.{ "cmake", "-S", ".", "-G", "Ninja" };
     try env.put("CXX", "project++");
     try configureDrivers(t.io, &env, cmd);
     try t.expectEqualStrings("project++", env.get("CXX").?);
     try t.expect(env.swapRemove("CXX"));
     try configureDrivers(t.io, &env, cmd);
-    try t.expect(std.mem.endsWith(u8, env.get("CXX").?, "zig.exe\" c++"));
-    try t.expect(std.mem.findScalar(u8, env.get("CXX").?, '\\') == null);
-    try t.expect(env.swapRemove("CC") and env.swapRemove("CXX"));
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "cl.exe", .data = "" });
-    try configureDrivers(t.io, &env, cmd);
-    try t.expect(env.get("CXX") == null);
+    if (env.get("CXX")) |compiler| {
+        try t.expectEqualStrings("cl.exe", compiler);
+        try t.expect(env.get("INCLUDE") != null and env.get("LIB") != null);
+    }
 }

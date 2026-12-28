@@ -1,67 +1,29 @@
+![Zide — A native Windows IDE built with Zig](assets/zide-social-preview.jpg)
+
 <p align="center">
-  <img src="assets/icons/zide.png" width="76" alt="Zide">
+  <strong>高性能 Windows 原生 IDE，专为多项目开发与代码可视化设计。</strong>
 </p>
 
-<h1 align="center">Zide</h1>
-
-<p align="center">用 Zig 编写的 Windows 原生 IDE，基于 Win32 和 Vulkan。</p>
-
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/README.md#启动">开始使用</a> ·
   <a href="docs/README.md">使用手册</a> ·
-  <a href="ui/README.md">Zide UI</a> ·
   <a href="LICENSE">MIT 许可证</a>
 </p>
 
-![Zide 打开自身的 main.zig，左侧是模块依赖图，右侧是源码与大纲，下方是文件浏览器](docs/screenshots/workbench.png)
+**流畅编辑**　开启语义高亮和代码缩略图，在 2,202 行源码中连续滚动，本机实测平均每帧 **0.815 ms**。
 
-Zide 把源码和代码结构放在同一个工作台上。阅读陌生项目时，可以从依赖图跳到对应的 `@import`，从类继承图找到实现，或在调试暂停时对照源码、变量值和当前指令。
+| Zig · 类型推断与形参名内联 | 流畅 Dock · 拖动、预览与停靠 |
+| :--- | :--- |
+| ![Zig 变量旁显示推断类型，函数调用处显示形参名](docs/screenshots/zig-inlay-hints.png) | ![拖动大纲面板，预览左右停靠位置，松手后拖动分隔条调整宽度](docs/screenshots/dock.png) |
 
-## 主要功能
+**光影与材质**　[磨砂与云母](docs/README.md#界面主题)均支持深浅配色。动态光照随焦点滑过磨砂界面的拟物控件，代码区保持原色。
 
-| 功能 | 使用方式 |
-| --- | --- |
-| **工作区与布局** | 一个工作区可以包含多个目录。不同项目可放在独立工作层，同一层的多个视图共享已打开的文档。面板支持停靠、分组和拖出为独立窗口。 |
-| **编辑与导航** | 在 Zig、C/C++、Java、Python、Go、Rust、TypeScript 等语言中使用补全、语义高亮、悬停文档和跳转历史。具体能力取决于[语言服务](docs/lsp.md)。 |
-| **代码可视化** | 根据当前文件和光标位置展示模块依赖、类继承、字段内存布局或 LLVM IR、MIR、MLIR 基本块。也可预览 Markdown、图片和 PE、ELF 文件。 |
-| **构建与调试** | 从 CMake、Zig Build、Gradle 或自定义命令管理目标。构建、运行和调试共用目标选择，支持从行号旁启动程序或测试，使用 LLDB 调试。 |
-| **Git 与远程开发** | 浏览分支图和提交差异，用节点编排 Git 操作，确认执行计划后运行。支持三栏冲突合并、多个终端和 SSH 远程工作区。 |
+![Zide 深色磨砂与浅色云母工具栏，动态光照加速演示](docs/screenshots/toolbar.png)
 
-## 界面预览
-
-| 工作层总览 | Git 三栏合并 |
-| :---: | :---: |
-| [![侧视角排列的三个项目工作层](docs/screenshots/layers.png)](docs/screenshots/layers.png) | [![对照当前版本和传入版本，在中间编辑合并结果](docs/screenshots/git-merge.png)](docs/screenshots/git-merge.png) |
-| **LLDB 调试与反汇编** | **Markdown 实时预览** |
-| [![调试暂停时的行内变量值、调用栈和反汇编](docs/screenshots/debugger.png)](docs/screenshots/debugger.png) | [![并排显示 Markdown 源码、渲染结果和标题大纲](docs/screenshots/markdown.png)](docs/screenshots/markdown.png) |
-
-## 快速开始
-
-在 **Windows x64** 上准备 **Zig 0.17.1**、**Vulkan SDK** 和支持 Vulkan 的显卡驱动。将 `zig` 加入 `PATH`，确认 `VULKAN_SDK` 指向 SDK 根目录。以下命令使用 PowerShell。
-
-```powershell
-git clone https://github.com/z8z6/zide.git
-Set-Location zide
-zig build run -Doptimize=fast
-```
-
-直接启动、打开文件夹或加载工作区时，编辑区显示开始页。可以从这个仓库的入口文件开始体验 Zide。
-
-1. 按 `Ctrl + P`，输入 `src/main.zig`，按回车打开文件。
-2. 按 `Ctrl + 3` 并排查看依赖图和源码。单击依赖节点，编辑器会定位到对应的导入语句。
-3. 连按两次 `Shift` 搜索文件、符号和命令。按 `F9` 查看已打开的工作层。
-
-只构建程序可运行 `zig build -Doptimize=fast`，生成的可执行文件位于 `zig-out\bin\zide.exe`。外部语言服务器和 LLDB 可按需安装，基本编辑功能无需安装这些工具。
-
-## 文档与开发
-
-- [使用手册](docs/README.md) · [快捷键](docs/README.md#常用操作) · [工作区](docs/README.md#多文件夹工作区) · [数据目录](docs/README.md#缓存与数据目录)
-- [语言服务与导航](docs/lsp.md) · [语言服务器配置](docs/language-servers.md) · [代码格式化](docs/formatting.md) · [可视化](docs/visualization.md)
-- [构建、测试和运行](docs/build.md) · [LLDB 调试](docs/debugging.md) · [Git 面板](ui/src/components/git/README.md) · [远程开发](docs/remote.md)
-- [源码导览](docs/README.md#修改代码时从哪里入手) · [Zide UI 组件库](ui/README.md) · [ZSS 样式](ui/STYLING.md) · [测试指南](docs/README.md#验证)
-
-编辑器位于 [`src/`](src)，独立的 UI 库位于 [`ui/`](ui)。两个 Zig 项目通过本地路径关联。运行 `zig build test test-lang` 可检查编辑器、UI 组件和内置语言服务。
-
-## 许可证
-
-Zide 采用 [MIT 许可证](LICENSE)。第三方图标的来源和授权信息见[语言图标说明](ui/src/components/languages/README.md)。
+| 多层切换 | 代码可视化 |
+| :--- | :--- |
+| <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/layers.png"><img src="docs/screenshots/layers.webp" alt="在侧视总览中从 Zide 源码切换到 UI 库的依赖图，再返回原工作层"></picture> | ![在依赖图中选中模块，右侧定位到对应源码](docs/screenshots/workbench.png) |
+| 按 `F9` 展开侧视总览，用方向键选层，按 `Enter` 进入。最多 8 个工作层，各自保留布局、标签和未保存的修改。 | 从依赖图直达源码，查看类继承与内存布局。用[控制流图](docs/visualization.md#基本块控制流)追踪 LLVM IR、MLIR 和 MIR 的分支与循环。 |
+| **Git 可视化合并** | **二进制分析与反汇编** |
+| ![在 Git 分支图上连接节点，预览执行计划](docs/screenshots/git-plan.jpg) | ![PE 文件的反汇编指令与十六进制字节同步高亮](docs/screenshots/disassembly.jpg) |
+| 在分支图上连线规划合并，执行前预览 Git 命令。遇到冲突时，在[三栏视图](docs/screenshots/git-merge.png)中对照两侧版本，编辑中间的合并结果。 | 浏览 [PE 与 ELF](docs/visualization.md#可执行文件和库) 的依赖、节和符号。点击一条指令，十六进制视图同步高亮对应字节。 |

@@ -1,0 +1,140 @@
+//! Each workspace has a single output panel with three independent jobs.
+//! A new invocation replaces only its own channel, even if another is live.
+const std = @import("std");
+const ui = @import("../interface.zig");
+const Info = @import("../panel_info.zig");
+const Job = @import("../../editor/build_job.zig");
+const Scroll = @import("../panel_scroll.zig");
+const Output = @This();
+const Axis = @FieldType(ui.Action, "output_scroll");
+const rect = ui.rect;
+const f = ui.f;
+const right = ui.right;
+const row_height = 22;
+const size = 12.6;
+
+build: Job,
+tests: Job,
+run: Job,
+tab: Job.Tab = .build,
+vertical: Scroll = .{},
+horizontal: Scroll = .{ .horizontal = true },
+
+pub fn init(a: std.mem.Allocator, io: std.Io) Output {
+    const idle = Job{ .allocator = a, .io = io };
+    return .{ .build = idle, .tests = idle, .run = idle };
+}
+pub fn deinit(self: *Output) void {
+    self.build.deinit();
+    self.tests.deinit();
+    self.run.deinit();
+}
+pub fn get(self: *Output, tab: Job.Tab) *Job {
+    return switch (tab) {
+        .build => &self.build,
+        .tests => &self.tests,
+        .run => &self.run,
+    };
+}
+pub fn current(self: *Output) *Job {
+    return self.get(self.tab);
+}
+pub fn busy(self: *const Output) bool {
+    return self.build.future != null or self.tests.future != null or self.run.future != null;
+}
+
+pub fn wheel(self: *Output, delta: f32, horizontal: bool) void {
+    const job = self.current();
+    if (job.lines.items.len == 0) return;
+    if (horizontal) {
+        job.offset_x = std.math.clamp(job.offset_x + delta * 54, 0, self.horizontal.excess);
+    } else {
+        const count = @max(1, ui.index(@abs(delta) * 3));
+        if (delta < 0) job.scroll -|= count else job.scroll += count;
+        job.follow = false;
+    }
+}
+pub fn scrollTo(self: *Output, axis: Axis, p: ui.Point, press: bool) void {
+    const bar = if (axis == .horizontal) &self.horizontal else &self.vertical;
+    if (press) bar.press(p) else bar.drag(p);
+    const job = self.current();
+    if (axis == .horizontal) {
+        job.offset_x = bar.offset;
+    } else {
+        job.scroll = ui.index(@round(bar.offset / row_height));
+        job.follow = bar.offset >= bar.excess;
+    }
+}
+
+pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, show_info: bool) !void {
+    if (b.empty()) return;
+    const job = self.current();
+    const c = canvas.clipped(b);
+    const colors = c.colors();
+    const h: f32 = 29;
+    try c.coat(rect(b.x, b.y, b.width, h), colors.bar, 0, 0.65);
+    const running = job.future != null;
+    const controls: f32 = if (running) 62 else 34;
+    const has_info = job.title.len != 0 or job.success != null or job.cancelled or running;
+    const trailing = controls + @as(f32, if (has_info) 28 else 0);
+    const width = @min(192, @max(0, b.width - trailing - 13));
+    const tabs = rect(b.x + 6, b.y + 3, width, h - 6);
+    if (width >= 72) try c.segments(tabs, &.{
+        .{ .action = .{ .output_tab = .build }, .label = if (width >= 130) c.tr("构建") else "", .icon = .hammer, .tip = c.tr("构建输出") },
+        .{ .action = .{ .output_tab = .tests }, .label = if (width >= 130) c.tr("测试") else "", .icon = .flask, .tip = c.tr("测试输出") },
+        .{ .action = .{ .output_tab = .run }, .label = if (width >= 130) c.tr("运行") else "", .icon = .play_outline, .tip = c.tr("运行输出") },
+    }, @backingInt(self.tab));
+    const area = Info.split(rect(b.x, b.y + h, b.width, b.height - h), has_info and show_info);
+    if (has_info) try Info.button(c, rect(right(b) - trailing + 2, b.y + 3, 24, 23), .output, show_info, if (job.success == false and !job.cancelled) c.tr("任务失败") else null);
+    if (area.info) |r| {
+        const state = if (running) c.tr("正在执行…") else if (job.cancelled) c.tr("已停止") else if (job.success) |ok| if (ok) c.tr("任务完成") else c.tr("任务失败") else "";
+        try Info.line(c, r, state, job.title);
+    }
+    if (running) try c.flatTool(rect(right(b) - 59, b.y + 3, 24, 23), .cmd(.stop_task), .stop, c.tr("停止当前任务"), false);
+    try c.flatTool(rect(right(b) - 32, b.y + 3, 24, 23), .cmd(.clear_output), .clear_list, c.tr("清空输出"), false);
+    if (running and !c.controls.reduce_motion) try c.material(rect(b.x, b.y + h - 2, b.width, 8), colors.accent, 0, .filament, 2);
+
+    const count = job.lines.items.len;
+    if (count == 0) {
+        try c.icon(rect(b.x + 16, area.body.y + 13, 20, 24), .log, 15, c.list.theme.iconColor(.log));
+        return c.label(rect(b.x + 45, area.body.y + 13, b.width - 61, 24), if (running) c.tr("等待任务输出…") else switch (self.tab) {
+            .build => c.tr("暂无构建输出"),
+            .tests => c.tr("尚未执行测试"),
+            .run => c.tr("尚未运行目标"),
+        }, 12.7, colors.sub);
+    }
+
+    const text_width = @max(1, b.width - 60);
+    const extent = f(job.longest) * c.font(.code, size).width("M") + 2;
+    const rows = rect(b.x, area.body.y + 5, b.width, area.body.height - 5 - @as(f32, if (extent > text_width) 11 else 0));
+    if (rows.empty()) return;
+    const page = @max(1, ui.index(rows.height / row_height));
+    const last = count -| page;
+    const first = if (job.follow) last else @min(job.scroll, last);
+    const left = @min(job.offset_x, @max(0, extent - text_width));
+    if (c.interactive) {
+        job.scroll = first;
+        job.follow = first == last;
+        job.offset_x = left;
+        self.vertical.offset = f(first) * row_height;
+        self.horizontal.offset = left;
+    }
+    _ = try self.vertical.begin(c, .{ .output_scroll = .vertical }, rows, rows.height + f(last) * row_height);
+    _ = try self.horizontal.begin(c, .{ .output_scroll = .horizontal }, rect(b.x + 18, ui.bottom(b) - 11, text_width, 10), extent);
+
+    const content = c.clipped(rows);
+    const text = content.clipped(rect(b.x + 18, rows.y, text_width, rows.height));
+    var highlight = content.listHighlight(@src(), .{ .id = @backingInt(self.tab), .radius = 2 });
+    for (first..@min(count, first + page + 1)) |i| {
+        const y = rows.y + f(i - first) * row_height;
+        if (y >= ui.bottom(rows)) break;
+        const r = rect(b.x + 8, y, b.width - 20, row_height);
+        const row = job.lines.items[i];
+        const failed = std.ascii.findIgnoreCase(row, "error:") != null or (i + 1 == count and job.success == false and !job.cancelled);
+        const tint = if (failed) colors.red else if (i + 1 == count and job.success == true) colors.success else if (std.mem.startsWith(u8, row, "$ ")) colors.sky else colors.sub;
+        const heat = try content.listItem(&highlight, r, .{ .copy_output = i }, c.tr("点击复制"));
+        try text.code(rect(b.x + 18 - left, y, text_width + left, row_height), row, size, tint);
+        if (failed or heat > 0) try content.icon(rect(right(r) - 26, y, 22, 22), .copy, 13, ui.mix(colors.muted, colors.ink, heat));
+    }
+    try highlight.paint();
+}

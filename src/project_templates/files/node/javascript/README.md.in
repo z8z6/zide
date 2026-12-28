@@ -1,0 +1,10 @@
+# @name@
+
+Use Node.js 24 or later. Start the HTTP server from the project directory.
+
+~~~
+@command@
+~~~
+
+Open http://127.0.0.1:3000/ to see the JSON response. Use the PORT environment variable to change the port.
+Run npm run dev to restart automatically when @main@ changes.

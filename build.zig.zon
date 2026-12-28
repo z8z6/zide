@@ -1,0 +1,8 @@
+.{
+    .name = .zide,
+    .version = "0.0.0",
+    .fingerprint = 0x5e89543fa2e7dc16,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{ .zide_ui = .{ .path = "ui" } },
+    .paths = .{ "build.zig", "build.zig.zon", "README.md", "LICENSE", "src", "layouts", "ui", "assets/icons", "tools/install-lsp.ps1", "tools/install-lldb.ps1", "tools/pack-language-icons.ps1", "tools/pack-app-icons.ps1", "docs" },
+}

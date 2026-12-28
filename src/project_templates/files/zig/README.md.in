@@ -1,0 +1,6 @@
+# @name@
+
+~~~
+@command@
+zig build test
+~~~

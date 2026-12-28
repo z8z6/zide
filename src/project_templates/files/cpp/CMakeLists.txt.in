@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(@id@ LANGUAGES CXX)
+
+add_executable(@id@_app src/main.cpp include/greeting.hpp)
+target_include_directories(@id@_app PRIVATE include)
+target_compile_features(@id@_app PRIVATE cxx_std_17)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_test(NAME startup COMMAND @id@_app)
+  set_tests_properties(startup PROPERTIES PASS_REGULAR_EXPRESSION "Hello, world!")
+endif()

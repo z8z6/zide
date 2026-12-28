@@ -1,0 +1,119 @@
+/* Zide Studio. Logical pixel sizes are scaled for each monitor. */
+/* These rules also style controls painted directly by the workbench.
+   Role inheritance copies declarations only, not the underlying shader. */
+@button.matte {
+    intensity: 0.96;
+}
+@primary-button {
+    extends: @button;
+}
+@danger-button {
+    extends: @button;
+}
+@dropdown {
+    extends: @button;
+    border-radius: 16dp;
+}
+@dropdown.matte:open {
+    background: #3a3a37;
+    background-light: #ebebe8;
+}
+@popup {
+    border-radius: 5dp;
+}
+@menu {
+    extends: @popup;
+}
+@menu.matte {
+    background: #1b1b1a;
+    background-light: #fdfdfc;
+    border-radius: 9dp;
+    intensity: 0.94;
+}
+@menu-item.matte {
+    border-radius: 14dp;
+}
+@menu-item.matte:selected {
+    background: #323230;
+    background-light: #efefeb;
+}
+@menu-item.matte:hover {
+    background: #494947;
+    background-light: #e0e0dc;
+    intensity: 0.92;
+}
+@toggle-group {
+    border-radius: 15dp;
+}
+@segment {
+    extends: @button;
+    border-radius: 13dp;
+}
+@segment.matte:selected {
+    background: #494947;
+    background-light: #eff0ed;
+    intensity: 1;
+}
+@dialog {
+    border-radius: 5dp;
+}
+#root {
+    direction: column;
+    background: #080809;
+    background-light: #d7dce6;
+    gap: 0dp;
+}
+#title-bar {
+    height: 36dp;
+    material: chrome;
+    background: #1b1d22;
+    background-light: #e4e9f1;
+}
+#workspace {
+    height: fill;
+    padding: 4dp;
+    gap: 4dp;
+    background: #0c0c0d;
+    background-light: #dfe4ed;
+}
+#dock-tabs {
+    height: 30dp;
+    material: chrome;
+    background: #16181c;
+    background-light: #e7ebf3;
+    border-radius: 4dp;
+}
+#editor {
+    material: panel;
+    intensity: 0.24;
+    background: #121214;
+    background-light: #fafbfd;
+}
+#content-browser {
+    height: 224dp;
+    material: panel;
+    background: #19191a;
+    background-light: #f5f7fb;
+}
+#dependency-graph {
+    material: panel;
+    background: #141415;
+    background-light: #f2f5fa;
+}
+#inspector {
+    width: 338dp;
+    material: panel;
+    background: #1b1b1c;
+    background-light: #f6f8fc;
+}
+#output {
+    extends: #dependency-graph;
+    background: #171718;
+    background-light: #f8f9fc;
+}
+#bottom-toolbar {
+    height: 25dp;
+    material: chrome;
+    background: #15171b;
+    background-light: #e7ebf3;
+}

@@ -1,0 +1,9 @@
+# @name@
+
+Install JDK 17 or later and Gradle. Run the application from the project directory.
+
+~~~
+@command@
+~~~
+
+The entry point is @main@.

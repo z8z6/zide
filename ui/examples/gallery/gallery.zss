@@ -1,0 +1,65 @@
+/* These role rules apply to the gallery without an editor or a widget ID. */
+@panel {
+    background: #10141c;
+    background-light: #f5f7fb;
+}
+@panel.matte {
+    background: #191918;
+    background-light: #e8e8e5;
+    intensity: 0.58;
+}
+@sidebar {
+    background: #16181e;
+    background-light: #ffffff;
+}
+@sidebar.matte {
+    background: #232321;
+    background-light: #f3f3f0;
+    intensity: 0.76;
+}
+@badge {
+    background: #2a416d;
+    background-light: #dceaff;
+    color: #9cc9ff;
+    color-light: #285cb6;
+    border-radius: 6dp;
+}
+@badge.matte {
+    background: #3b3b38;
+    background-light: #dadad7;
+    color: #e7e7e9;
+    color-light: #202124;
+    intensity: 0.8;
+}
+@card {
+    background: #1b1d24;
+    background-light: #ffffff;
+    border-color: #30333b;
+    border-color-light: #dde2eb;
+    border-radius: 6dp;
+}
+@card.matte {
+    background: #242422;
+    background-light: #fafaf8;
+    border-color: #383835;
+    border-color-light: #d6d6d2;
+    intensity: 0.62;
+}
+@card:focus {
+    border-color: #83837f;
+    border-color-light: #62625f;
+}
+@picker {
+    extends: @card;
+    background: #191c22;
+}
+@picker.matte {
+    background: #1c1c1b;
+    background-light: #f7f7f5;
+}
+@dropdown {
+    border-radius: 16dp;
+}
+@segment.matte:selected {
+    intensity: 1;
+}

@@ -1,0 +1,96 @@
+//! Per-window canvas and hit state. Dialogs have their own action type.
+const std = @import("std");
+const Win = @import("win");
+const api = Win.api;
+const Core = @import("zide_ui");
+const ui = Core.controls;
+const Renderer = @import("renderer.zig");
+
+pub fn Surface(comptime Model: type, comptime Action: type) type {
+    const Kit = ui.Toolkit(Action);
+    const Id = Model.Id;
+    return struct {
+        const Self = @This();
+        window: *Win.Window,
+        renderer: *Renderer,
+        group: ?Id,
+        controls: Kit.Controls,
+        scratch: std.heap.ArenaAllocator,
+        list: Core.Draw.List,
+        scale: f32 = 1,
+        last_frame: f32 = 0,
+        visible: bool = true,
+        focused: bool = false,
+        live_until: f32 = 0,
+        last_title: ?u64 = null,
+        pub fn init(a: std.mem.Allocator, w: *Win.Window, r: *Renderer, id: ?Id) Self {
+            return .{ .window = w, .renderer = r, .group = id, .controls = .{ .allocator = a }, .scratch = .init(a), .list = .{ .allocator = a } };
+        }
+        pub fn deinit(self: *Self) void {
+            if (self.group != null) self.window.caption_hit = null;
+            self.controls.deinit();
+            self.scratch.deinit();
+            self.list.deinit();
+        }
+        pub fn begin(self: *Self, width: u32, height: u32, now: f32, reduced: bool) Kit.Canvas {
+            _ = self.scratch.reset(.retain_capacity);
+            self.list.clear();
+            self.renderer.appearance = self.window.appearance;
+            self.renderer.theme = self.list.theme;
+            self.renderer.render_style = self.list.render_style;
+            self.renderer.light_mode = self.list.light_mode;
+            self.renderer.reduce_motion = reduced;
+            self.renderer.activation = if (self.focused) 1 else 0.26;
+            self.controls.reduce_motion = reduced;
+            self.controls.begin(now);
+            const next_scale = self.window.logicalScale();
+            if (self.scale != next_scale) {
+                const ratio = self.scale / next_scale;
+                self.controls.pointer.x *= ratio;
+                self.controls.pointer.y *= ratio;
+                self.scale = next_scale;
+            }
+            return .{
+                .list = &self.list,
+                .controls = &self.controls,
+                .scratch = self.scratch.allocator(),
+                .scale = self.scale,
+                .time = now,
+                .clip = ui.rect(0, 0, ui.f(width) / self.scale, ui.f(height) / self.scale),
+                .font_metrics = .{ .context = &self.renderer.text, .advance = @import("text_cache.zig").glyphAdvance },
+            };
+        }
+        pub fn screenPoint(self: *const Self, local: ui.Point) api.POINT {
+            var pt = api.POINT{ .x = @intFromFloat(@round(local.x * self.scale)), .y = @intFromFloat(@round(local.y * self.scale)) };
+            _ = api.ClientToScreen(self.window.hwnd, &pt);
+            return pt;
+        }
+        pub fn logical(self: *const Self, screen: api.POINT) ui.Point {
+            var pt = screen;
+            _ = api.ScreenToClient(self.window.hwnd, &pt);
+            return .{ .x = ui.f(pt.x) / self.scale, .y = ui.f(pt.y) / self.scale };
+        }
+        pub fn request(self: *Self) void {
+            if (self.visible) self.window.requestRedraw();
+        }
+        fn captionContains(context: *const anyopaque, x: f32, y: f32) bool {
+            const self: *const Self = @ptrCast(@alignCast(context));
+            const hit = self.controls.hit(.{ .x = x, .y = y }) orelse return false;
+            return hit.action == .dock and hit.action.dock == .move;
+        }
+
+        /// The dock strip is the only title bar. Its empty space supports
+        /// native dragging and double-click. Tabs, buttons and menus stay live.
+        pub fn prepareTool(self: *Self, c: Kit.Canvas, m: *Model, title: []const u8) !void {
+            const id = self.group orelse return;
+            m.nodes[id].bounds = c.clip;
+            m.nodes[id].native_client = c.clip;
+            self.window.caption_hit = .{ .context = self, .contains = captionContains };
+            const hash = std.hash.Wyhash.hash(0, title);
+            if (hash != self.last_title) {
+                const w = try std.unicode.utf8ToUtf16LeAllocZ(c.scratch, title);
+                if (api.SetWindowTextW(self.window.hwnd, w.ptr) != 0) self.last_title = hash;
+            }
+        }
+    };
+}

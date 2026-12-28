@@ -1,0 +1,195 @@
+// Paths are relative to files/<kind>/ or files/<framework>/ with .in appended.
+// A from path is relative to files/. The first output is the document to open.
+// The first choice is the default. Files without only are shared across choices.
+// Ignore fragments follow common/.gitignore.in in the listed order.
+.{
+    .{
+        .kind = .zig,
+        .group = .native,
+        .command = "zig build run",
+        .ignore = .{"zig"},
+        .files = .{
+            .{ .path = "src/main.zig" },
+            .{ .path = "build.zig" },
+            .{ .path = "README.md" },
+        },
+    },
+    .{
+        .kind = .c,
+        .group = .native,
+        .command = "cmake -S . -B build",
+        .ignore = .{ "cmake", "native" },
+        .files = .{
+            .{ .path = "src/main.c" },
+            .{ .path = "include/greeting.h" },
+            .{ .path = "CMakeLists.txt" },
+            .{ .path = "README.md", .from = "cmake/README.md" },
+        },
+    },
+    .{
+        .kind = .cpp,
+        .group = .native,
+        .command = "cmake -S . -B build",
+        .ignore = .{ "cmake", "native" },
+        .files = .{
+            .{ .path = "src/main.cpp" },
+            .{ .path = "include/greeting.hpp" },
+            .{ .path = "CMakeLists.txt" },
+            .{ .path = "README.md", .from = "cmake/README.md" },
+        },
+    },
+    .{
+        .kind = .rust,
+        .group = .native,
+        .command = "cargo run",
+        .ignore = .{"rust"},
+        .files = .{
+            .{ .path = "src/main.rs" },
+            .{ .path = "Cargo.toml" },
+            .{ .path = "README.md", .from = "common/README.md" },
+        },
+    },
+    .{
+        .kind = .go,
+        .group = .native,
+        .command = "go run .",
+        .ignore = .{"go"},
+        .files = .{
+            .{ .path = "main.go" },
+            .{ .path = "go.mod" },
+            .{ .path = "README.md", .from = "common/README.md" },
+        },
+    },
+    .{
+        .kind = .assembly,
+        .group = .native,
+        .command = "nasm -f win64 src/main.asm -o main.obj",
+        .ignore = .{"native"},
+        .files = .{
+            .{ .path = "src/main.asm" },
+            .{ .path = "README.md", .from = "common/README.md" },
+        },
+    },
+
+    .{
+        .kind = .java,
+        .group = .app,
+        .ignore = .{"java"},
+        .choices = .{
+            .{ .id = .gradle, .command = "gradle run", .ignore = .{"java/gradle"} },
+            .{ .id = .maven, .command = "mvn package", .ignore = .{"java/maven"} },
+        },
+        .files = .{
+            .{ .path = "src/main/java/Main.java" },
+            .{ .path = "build.gradle", .only = .gradle },
+            .{ .path = "settings.gradle", .only = .gradle },
+            .{ .path = "pom.xml", .only = .maven },
+            .{ .path = "README.md", .from = "java/gradle/README.md", .only = .gradle },
+            .{ .path = "README.md", .from = "java/maven/README.md", .only = .maven },
+        },
+    },
+    .{
+        .kind = .csharp,
+        .group = .app,
+        .command = "dotnet run",
+        .ignore = .{"csharp"},
+        .files = .{
+            .{ .path = "Program.cs" },
+            .{ .path = "App.csproj" },
+            .{ .path = "README.md", .from = "common/README.md" },
+        },
+    },
+    .{
+        .kind = .python,
+        .group = .app,
+        .command = "python src/main.py",
+        .ignore = .{"python"},
+        .files = .{
+            .{ .path = "src/main.py" },
+            .{ .path = "pyproject.toml" },
+            .{ .path = "README.md", .from = "common/README.md" },
+        },
+    },
+
+    .{
+        .kind = .typescript,
+        .framework = .react,
+        .title = "React",
+        .group = .web,
+        .command = "npm run dev",
+        .ignore = .{"web"},
+        .choices = .{
+            .{ .id = .typescript },
+            .{ .id = .javascript },
+        },
+        .files = .{
+            .{ .path = "src/main.tsx", .from = "react/src/main.jsx", .only = .typescript },
+            .{ .path = "src/main.jsx", .only = .javascript },
+            .{ .path = "src/style.css", .from = "web/src/style.css" },
+            .{ .path = "index.html", .from = "web/index.html" },
+            .{ .path = "package.json", .from = "react/typescript/package.json", .only = .typescript },
+            .{ .path = "package.json", .from = "react/javascript/package.json", .only = .javascript },
+            .{ .path = "vite.config.ts", .from = "react/vite.config.js", .only = .typescript },
+            .{ .path = "vite.config.js", .only = .javascript },
+            .{ .path = "tsconfig.json", .only = .typescript },
+            .{ .path = "README.md", .from = "web/README.md" },
+        },
+    },
+    .{
+        .kind = .typescript,
+        .framework = .vue,
+        .title = "Vue",
+        .group = .web,
+        .command = "npm run dev",
+        .ignore = .{"web"},
+        .choices = .{
+            .{ .id = .typescript },
+            .{ .id = .javascript },
+        },
+        .files = .{
+            .{ .path = "src/main.ts", .from = "vue/src/main.js", .only = .typescript },
+            .{ .path = "src/main.js", .only = .javascript },
+            .{ .path = "src/App.vue" },
+            .{ .path = "src/style.css", .from = "web/src/style.css" },
+            .{ .path = "index.html", .from = "web/index.html" },
+            .{ .path = "package.json", .from = "vue/typescript/package.json", .only = .typescript },
+            .{ .path = "package.json", .from = "vue/javascript/package.json", .only = .javascript },
+            .{ .path = "vite.config.ts", .from = "vue/vite.config.js", .only = .typescript },
+            .{ .path = "vite.config.js", .only = .javascript },
+            .{ .path = "tsconfig.json", .only = .typescript },
+            .{ .path = "README.md", .from = "web/README.md" },
+        },
+    },
+    .{
+        .kind = .typescript,
+        .framework = .node,
+        .title = "Node.js",
+        .group = .web,
+        .command = "npm run dev",
+        .ignore = .{"web"},
+        .choices = .{
+            .{ .id = .typescript },
+            .{ .id = .javascript, .command = "npm start" },
+        },
+        .files = .{
+            .{ .path = "src/server.ts", .from = "node/src/server.js", .only = .typescript },
+            .{ .path = "src/server.js", .only = .javascript },
+            .{ .path = "package.json", .from = "node/typescript/package.json", .only = .typescript },
+            .{ .path = "package.json", .from = "node/javascript/package.json", .only = .javascript },
+            .{ .path = "tsconfig.json", .only = .typescript },
+            .{ .path = "README.md", .from = "node/typescript/README.md", .only = .typescript },
+            .{ .path = "README.md", .from = "node/javascript/README.md", .only = .javascript },
+        },
+    },
+    .{
+        .kind = .html,
+        .title = "HTML + CSS",
+        .group = .web,
+        .ignore = .{"web"},
+        .files = .{
+            .{ .path = "index.html" },
+            .{ .path = "styles/main.css" },
+            .{ .path = "README.md" },
+        },
+    },
+}

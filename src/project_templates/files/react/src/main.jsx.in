@@ -1,0 +1,22 @@
+import { StrictMode, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import './style.css'
+
+function App() {
+  const [count, setCount] = useState(0)
+
+  return (
+    <main>
+      <p>React + Vite</p>
+      <h1>Hello, world.</h1>
+      <button onClick={() => setCount(value => value + 1)}>
+        Clicks: {count}
+      </button>
+    </main>
+  )
+}
+
+const root = document.getElementById('app')
+if (!root) throw new Error('Missing app element')
+
+createRoot(root).render(<StrictMode><App /></StrictMode>)

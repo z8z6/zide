@@ -1,0 +1,48 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+  background: light-dark(#f6f5f2, #18191c);
+  color: light-dark(#20232a, #f7f6f2);
+}
+
+body {
+  display: grid;
+  min-height: 100svh;
+  margin: 0;
+  place-items: center;
+}
+
+main {
+  text-align: center;
+}
+
+p {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+h1 {
+  margin: 0.25em 0 0.7em;
+  font-size: clamp(2.5rem, 8vw, 5rem);
+  line-height: 1.1;
+  letter-spacing: -0.055em;
+}
+
+button {
+  min-width: 8rem;
+  padding: 0.7em 1.2em;
+  border: 0;
+  border-radius: 0.75rem;
+  background: #ffba78;
+  color: #302013;
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #ffc994;
+}

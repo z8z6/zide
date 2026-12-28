@@ -1,0 +1,8 @@
+#include "greeting.h"
+
+#include <stdio.h>
+
+int main(void) {
+  puts(app_greeting);
+  return 0;
+}

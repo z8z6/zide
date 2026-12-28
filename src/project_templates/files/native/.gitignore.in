@@ -1,0 +1,6 @@
+
+# Native binaries
+*.o
+*.obj
+*.exe
+*.pdb

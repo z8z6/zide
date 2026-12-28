@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.bgra binary
+*.ico binary
+*.png binary
+*.gif binary
+*.jpg binary
+*.tif binary
+*.wav binary

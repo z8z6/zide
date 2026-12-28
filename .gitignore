@@ -1,0 +1,8 @@
+.zig-cache/
+zig-out/
+.zide/
+/.vscode/
+/assets/references/
+/tools/lsp/
+/tools/lldb/
+/tools/lsp-node/node_modules/

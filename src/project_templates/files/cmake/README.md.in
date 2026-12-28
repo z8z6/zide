@@ -1,0 +1,7 @@
+# @name@
+
+~~~
+@command@
+cmake --build build --config Debug
+ctest --test-dir build -C Debug --output-on-failure
+~~~

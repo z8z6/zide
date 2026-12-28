@@ -1,0 +1,8 @@
+.{
+    .name = .component_gallery,
+    .fingerprint = 0xf727f913f8e3c1d2,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{ .zide_ui = .{ .path = "../.." } },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig", "view.zig", "input.zig", "types.zig", "forms.zig", "charts.zig", "tools.zig", "toolbar.zig", "settings.zig", "nodes.zig", "smoke.zig" },
+}

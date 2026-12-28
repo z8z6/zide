@@ -1,0 +1,19 @@
+# @name@
+
+Use Node.js 24 or later. Install the development tools and run the TypeScript source directly.
+
+~~~
+npm install
+@command@
+~~~
+
+Open http://127.0.0.1:3000/ to see the JSON response. Use the PORT environment variable to change the port.
+The entry point is @main@.
+
+Type-check, compile and run the production build.
+
+~~~
+npm run typecheck
+npm run build
+npm start
+~~~

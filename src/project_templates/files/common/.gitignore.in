@@ -1,0 +1,20 @@
+# Zide local state
+/.zide/cache/
+/.zide/index/
+/.zide/files.bin
+/.zide/layout.json
+/.zide/layout-*.json
+/.zide/build/
+/.zide/build.json
+/.zide/*.build.json
+/.zide/compile_commands.json
+/.zide/logs/
+/.zide/temp/
+/.zide/recovery/
+
+# Local environment
+.env
+.env.local
+.env.*.local
+Thumbs.db
+.DS_Store

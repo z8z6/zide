@@ -1,0 +1,17 @@
+# @name@
+
+Use Node.js 24 or later. Install the dependencies and start the Vite development server.
+
+~~~
+npm install
+@command@
+~~~
+
+Open the local URL shown by Vite. Edit @main@ to change the application.
+
+Build and preview the production files in dist/.
+
+~~~
+npm run build
+npm run preview
+~~~

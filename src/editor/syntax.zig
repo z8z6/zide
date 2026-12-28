@@ -1,0 +1,877 @@
+const std = @import("std");
+const Doc = @import("document.zig");
+const Parser = @import("zide_ui").Zss;
+const structured = @import("structured.zig");
+const source_languages = @import("source_languages.zig");
+
+pub const Language = @import("../languages/registry.zig").Language;
+
+pub fn words(comptime set: []const u8) std.StaticStringMap(void) {
+    @setEvalBranchQuota(100000);
+    comptime var entries: [1 + std.mem.countScalar(u8, set, ' ')]struct { []const u8 } = undefined;
+    comptime var it = std.mem.tokenizeScalar(u8, set, ' ');
+    inline for (&entries) |*item| item.* = .{it.next().?};
+    return std.StaticStringMap(void).initComptime(entries);
+}
+const python_words = words("and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield");
+const java_words = words("abstract assert break case catch class const continue default do else enum extends final finally for if implements import instanceof interface native new package private protected public record return sealed static strictfp super switch synchronized this throw throws transient try var volatile while yield");
+const cpp_words = words("alignas alignof and asm auto break case catch class concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default delete do dynamic_cast else enum explicit export extern final for friend goto if inline mutable namespace new noexcept not operator or override private protected public register reinterpret_cast requires return sizeof static static_assert static_cast struct switch template this throw try typedef typename union using virtual volatile while xor");
+const type_words = words("bool boolean byte char double float int long short signed size_t unsigned void wchar_t");
+const constants = words("true false null nullptr True False None");
+pub const Kind = enum { normal, keyword, literal, number, comment, builtin, type_name, function, punctuation, field, special };
+pub const Token = struct { start: usize, end: usize, kind: Kind };
+
+/// Keep comments between the directive and the header out of the path.
+fn directiveSpace(bytes: []const u8) []const u8 {
+    var rest = std.mem.trimStart(u8, bytes, " \t");
+    while (std.mem.startsWith(u8, rest, "/*")) {
+        const end = std.mem.findPos(u8, rest, 2, "*/") orelse return "";
+        rest = std.mem.trimStart(u8, rest[end + 2 ..], " \t");
+    }
+    return rest;
+}
+
+/// Also recognizes the opening delimiter while the path is being typed.
+fn headerStart(line: []const u8, hash: usize) ?usize {
+    if (hash >= line.len or line[hash] != '#') return null;
+    const directive = directiveSpace(line[hash + 1 ..]);
+    if (!std.mem.startsWith(u8, directive, "include")) return null;
+    const tail = directive["include".len..];
+    const path = directiveSpace(if (std.mem.startsWith(u8, tail, "_next")) tail["_next".len..] else tail);
+    if (path.len == 0 or (path[0] != '<' and path[0] != '"')) return null;
+    return line.len - path.len;
+}
+
+/// Only complete literal includes are navigable. The graph and C bridge use
+/// the path without delimiters, while the lexer colors the entire literal.
+pub fn cInclude(line: []const u8, first: Token) ?struct { start: usize, end: usize, quoted: bool } {
+    if (first.kind != .builtin and first.kind != .keyword) return null;
+    const open = headerStart(line, first.start) orelse return null;
+    const quoted = line[open] == '"';
+    const end = std.mem.findScalarPos(u8, line, open + 1, if (quoted) '"' else '>') orelse return null;
+    if (end == open + 1) return null;
+    return .{ .start = open + 1, .end = end, .quoted = quoted };
+}
+
+pub const Lexer = struct {
+    /// A snapshot at the start of a physical line. A C++ raw delimiter is
+    /// referenced by source offset so moving the document buffer is safe.
+    pub const State = union(enum) {
+        normal,
+        comment,
+        triple: u8,
+        raw: u32,
+        markup_tag,
+        markup_quote: u8,
+        cdata,
+        fence: struct { char: u8, count: u16 },
+        cmake_argument: u32,
+        cmake_comment: u32,
+        yaml_block: u32,
+        yaml_quote: u8,
+        nested_comment: u32,
+        backtick,
+        verbatim,
+        rust_string: u16,
+        repeated_quote: struct { char: u8, count: u16 },
+        script_quote: u8,
+        here_string: u8,
+        here_doc: u32,
+        csv_quote,
+
+        pub fn literal(self: State) bool {
+            return switch (self) {
+                .triple, .raw, .cdata, .fence, .cmake_argument, .yaml_block, .yaml_quote, .markup_quote => true,
+                .backtick, .verbatim, .rust_string, .repeated_quote, .script_quote, .here_string, .here_doc, .csv_quote => true,
+                else => false,
+            };
+        }
+    };
+    line: []const u8,
+    lang: Language,
+    pos: usize = 0,
+    state: State = .normal,
+    source: []const u8 = "",
+    base: usize = 0,
+    /// Reuse the next CSS block boundary for pseudo-class chains. This
+    /// belongs to the transient line scanner, never to per-line snapshots.
+    css_boundary: usize = 0,
+    shell_arithmetic: usize = 0,
+    delimiter: u8 = ',',
+    tsx: bool = false,
+
+    pub fn forLine(lang: Language, doc: *const Doc, row: usize, state: State) Lexer {
+        return .{
+            .line = doc.line(row),
+            .lang = lang,
+            .state = state,
+            .source = doc.text(),
+            .base = doc.startOf(row),
+            .delimiter = if (lang == .csv and std.ascii.endsWithIgnoreCase(doc.path, ".tsv")) '\t' else ',',
+            .tsx = switch (lang.variant(doc.path)) {
+                .jsx, .tsx => true,
+                else => false,
+            },
+        };
+    }
+
+    // The closing )delimiter" must have exactly the opening delimiter.
+    // Scan at most 16 bytes of delimiter, even for a half-written literal.
+    fn rawString(self: *Lexer, start: usize) bool {
+        const s = self.line;
+        var offset: usize = undefined;
+        var body: usize = undefined;
+        const source = if (self.source.len != 0) self.source else s;
+        if (self.state == .raw) {
+            offset = self.state.raw;
+            body = start;
+        } else {
+            const prefix = for ([_][]const u8{ "R\"", "u8R\"", "uR\"", "UR\"", "LR\"" }) |prefix| {
+                if (std.mem.startsWith(u8, s[start..], prefix)) break prefix.len;
+            } else return false;
+            offset = self.base + start + prefix;
+            body = start + prefix;
+        }
+        if (offset >= source.len) return false;
+        const head = source[offset..@min(source.len, offset + 17)];
+        const size = std.mem.findScalar(u8, head, '(') orelse return false;
+        const delimiter = head[0..size];
+        if (std.mem.findAny(u8, delimiter, " \t\x0b\x0c\r\n)\\") != null) return false;
+        if (self.state != .raw) body += size + 1;
+        while (std.mem.findScalarPos(u8, s, body, ')')) |at| {
+            const end = at + 1 + delimiter.len;
+            if (end >= s.len) break;
+            if (s[end] == '"' and std.mem.eql(u8, s[at + 1 .. end], delimiter)) {
+                self.state = .normal;
+                self.pos = end + 1;
+                return true;
+            }
+            body = at + 1;
+        }
+        self.state = .{ .raw = @intCast(offset) };
+        self.pos = s.len;
+        return true;
+    }
+
+    pub fn ident(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '_' or c >= 128;
+    }
+    pub fn next(self: *Lexer) ?Token {
+        const s = self.line;
+        while (self.pos < s.len and std.ascii.isWhitespace(s[self.pos])) {
+            if (self.lang == .csv and s[self.pos] == self.delimiter) break;
+            self.pos += 1;
+        }
+        if (self.pos == s.len) return null;
+        const start = self.pos;
+        const kind = self.read();
+        return .{ .start = start, .end = self.pos, .kind = kind };
+    }
+
+    fn read(self: *Lexer) Kind {
+        const s = self.line;
+        const start = self.pos;
+        const c = s[start];
+        const tail = s[start..];
+        if (self.lang.structuredSyntax()) return structured.read(self);
+        if (self.lang.sourceSyntax()) {
+            if (source_languages.special(self)) |kind| return kind;
+        }
+        self.pos += 1;
+        if (self.lang == .plain) {
+            self.pos = s.len;
+            return .normal;
+        }
+        if (self.lang == .cpp and (self.state == .raw or (self.state == .normal and (c == 'R' or c == 'u' or c == 'U' or c == 'L'))) and self.rawString(start)) return .literal;
+        if (self.state == .triple or (self.state == .normal and (self.lang == .python or self.lang == .java) and
+            (c == '"' or (c == '\'' and self.lang == .python)) and tail.len >= 3 and tail[1] == c and tail[2] == c))
+        {
+            if (self.state == .normal) {
+                self.state = .{ .triple = c };
+                self.pos = start + 3;
+            } else self.pos = start;
+            while (self.pos < s.len) {
+                const ch = s[self.pos];
+                self.pos += 1;
+                if (ch == '\\' and self.pos < s.len) {
+                    self.pos += 1;
+                    continue;
+                }
+                if (ch == self.state.triple and self.pos + 1 < s.len and s[self.pos] == ch and s[self.pos + 1] == ch) {
+                    self.state = .normal;
+                    self.pos += 2;
+                    break;
+                }
+            }
+            return .literal;
+        }
+        if (self.lang == .python and c == '#') {
+            self.pos = s.len;
+            return .comment;
+        }
+        if (self.state == .normal and (self.lang == .cpp or self.lang == .c)) {
+            if (c == '#') {
+                while (self.pos < s.len and ident(s[self.pos])) self.pos += 1;
+                return .builtin;
+            }
+            if (c == '<') {
+                const prefix = directiveSpace(s);
+                if (headerStart(s, s.len - prefix.len) == start) {
+                    self.pos = if (std.mem.findScalarPos(u8, s, self.pos, '>')) |end| end + 1 else s.len;
+                    return .literal;
+                }
+            }
+        }
+        if (self.lang != .python and (self.state == .comment or std.mem.startsWith(u8, tail, "/*"))) {
+            const skip: usize = if (self.state == .comment) 0 else 2;
+            self.state = .comment;
+            if (std.mem.findPos(u8, tail, skip, "*/")) |end| {
+                self.pos = start + end + 2;
+                self.state = .normal;
+            } else self.pos = s.len;
+            return .comment;
+        }
+        if ((self.lang != .python and std.mem.startsWith(u8, tail, "//")) or (self.lang == .zig and std.mem.startsWith(u8, tail, "\\\\"))) {
+            self.pos = s.len;
+            return if (c == '/') .comment else .literal;
+        }
+        if (c == '"' or c == '\'') {
+            while (self.pos < s.len) {
+                const ch = s[self.pos];
+                self.pos += 1;
+                if (ch == c) break;
+                if (ch == '\\' and self.pos < s.len) self.pos += 1;
+            }
+            return .literal;
+        }
+        if (std.ascii.isDigit(c)) {
+            while (self.pos < s.len and (ident(s[self.pos]) or (s[self.pos] == '.' and self.pos + 1 < s.len and std.ascii.isDigit(s[self.pos + 1])))) self.pos += 1;
+            return .number;
+        }
+        if (ident(c) or c == '@' or (c == '#' and self.lang == .zss) or (c == '$' and self.lang == .typescript)) {
+            while (self.pos < s.len and (ident(s[self.pos]) or (self.lang == .zss and s[self.pos] == '-') or (self.lang == .typescript and s[self.pos] == '$'))) self.pos += 1;
+            const name = s[start..self.pos];
+            if (self.lang == .zss) {
+                if (c == '@') {
+                    while (self.pos < s.len and (ident(s[self.pos]) or s[self.pos] == '.' or s[self.pos] == ':' or s[self.pos] == '-')) self.pos += 1;
+                    return .function;
+                }
+                if (c == '#') return if (std.mem.trim(u8, s[0..start], " \t").len == 0) .function else .number;
+                if (self.pos < s.len and s[self.pos] == ':') return .field;
+                return .literal;
+            }
+            if (self.lang.sourceSyntax()) return source_languages.word(self, name);
+            if (c == '@') return .builtin;
+            if (self.lang.foreignSyntax()) {
+                const keywords = switch (self.lang) {
+                    .python => python_words,
+                    .java => java_words,
+                    else => cpp_words,
+                };
+                if (keywords.has(name)) return .keyword;
+                if (constants.has(name)) return .special;
+                if (type_words.has(name)) return .type_name;
+            } else {
+                if (std.zig.Token.getKeyword(name) != null) return .keyword;
+                for ([_][]const u8{ "true", "false", "null", "undefined" }) |v| if (std.mem.eql(u8, name, v)) return .special;
+                for ([_][]const u8{ "bool", "void", "usize", "isize", "anyerror", "anyopaque", "noreturn" }) |v| if (std.mem.eql(u8, name, v)) return .type_name;
+                if ((c == 'u' or c == 'i' or c == 'f') and name.len >= 2 and std.ascii.isDigit(name[1])) return .type_name;
+            }
+            if (self.pos < s.len and s[self.pos] == '(') return .function;
+            if (std.ascii.isUpper(c)) return .type_name;
+            if (start != 0 and s[start - 1] == '.') return .field;
+            return .normal;
+        }
+        return .punctuation;
+    }
+};
+
+test "C and C++ header names are single literals, without changing comparisons or fields" {
+    const t = std.testing;
+    for ([_]Language{ .c, .cpp }) |lang| {
+        for ([_][2][]const u8{
+            .{ "#include <stdio.h> // text", "<stdio.h>" },
+            .{ "  # include\t<lib/v1.2/a.hpp>", "<lib/v1.2/a.hpp>" },
+            .{ "#include/* hint */<cstdint>", "<cstdint>" },
+            .{ "#include_next <sys/types.h>", "<sys/types.h>" },
+            .{ "#include \"local.h\"", "\"local.h\"" },
+            .{ "#include <unfinished.h", "<unfinished.h" },
+        }) |case| {
+            var lexer = Lexer{ .lang = lang, .line = case[0] };
+            const directive = lexer.next().?;
+            const path = while (lexer.next()) |token| {
+                if (token.kind == .literal) break token;
+            } else return error.MissingHeader;
+            try t.expectEqualStrings(case[1], case[0][path.start..path.end]);
+            if (lexer.next()) |suffix| try t.expectEqual(.comment, suffix.kind);
+            if (cInclude(case[0], directive)) |header| {
+                try t.expectEqual(path.start + 1, header.start);
+                try t.expectEqual(path.end - 1, header.end);
+            } else try t.expectEqualStrings("<unfinished.h", case[1]);
+        }
+        for ([_][]const u8{ "a < obj.h", "vector<obj.h>", "#if a < obj.h", "#include MACRO < obj.h" }) |line| {
+            var lexer = Lexer{ .lang = lang, .line = line };
+            var fields: usize = 0;
+            while (lexer.next()) |token| {
+                try t.expect(token.kind != .literal);
+                if (token.kind == .field) fields += 1;
+            }
+            try t.expectEqual(1, fields);
+        }
+    }
+}
+
+pub const SymbolKind = enum { function, type_name, constant, selector };
+pub const Symbol = struct {
+    row: usize,
+    start: usize,
+    end: usize,
+    kind: SymbolKind,
+    pub fn name(self: Symbol, doc: *const Doc) []const u8 {
+        return doc.content.items[self.start..self.end];
+    }
+};
+pub const Issue = struct {
+    row: usize,
+    col: usize,
+    severity: enum { err, warning, info } = .err,
+    width: usize = 2,
+    message: [224]u8 = undefined,
+    size: usize = 0,
+    // Multi-line and long diagnostics have a separate lossless clipboard
+    // payload in Index.issue_details, independent of this single-line preview.
+    details: ?struct { start: usize, end: usize } = null,
+    pub fn text(self: *const Issue) []const u8 {
+        return self.message[0..self.size];
+    }
+};
+pub const MiniLine = struct {
+    indent: u16 = 0,
+    width: u16 = 0,
+    kind: Kind = .normal,
+    state: Lexer.State = .normal,
+};
+
+pub const Import = struct {
+    start: usize,
+    end: usize,
+    row: usize,
+    c_include: bool = false,
+    pub fn name(self: Import, doc: *const Doc) []const u8 {
+        return doc.text()[self.start..self.end];
+    }
+};
+
+/// An index only borrows byte offsets. Rebuild when a different revision becomes active.
+pub const Index = struct {
+    allocator: std.mem.Allocator,
+    lang: Language = .plain,
+    symbols: std.ArrayList(Symbol) = .empty,
+    imports: std.ArrayList(Import) = .empty,
+    issues: std.ArrayList(Issue) = .empty,
+    issue_details: std.ArrayList(u8) = .empty,
+    diagnostics_ready: bool = false,
+    folds: @import("folding.zig") = .{},
+    definitions: @import("definition_marks.zig") = .{},
+    entries: @import("entry_points.zig") = .{},
+    mini: std.ArrayList(MiniLine) = .empty,
+    revision: ?u64 = null,
+    max_columns: usize = 0,
+
+    pub fn issueMessage(self: *const Index, i: usize) []const u8 {
+        const issue = &self.issues.items[i];
+        const span = issue.details orelse return issue.text();
+        return self.issue_details.items[span.start..span.end];
+    }
+
+    /// Keep a bounded, single-line UTF-8 preview for drawing. Only a message
+    /// that changed during preview generation needs additional storage.
+    pub fn addIssue(self: *Index, location: Issue, message: []const u8) !void {
+        var issue = location;
+        const dots = "…";
+        const truncated = message.len > issue.message.len;
+        var end = if (truncated) issue.message.len - dots.len else message.len;
+        while (end > 0 and end < message.len and message[end] & 0xc0 == 0x80) end -= 1;
+        for (message[0..end], 0..) |ch, i| issue.message[i] = if (ch < 32) ' ' else ch;
+        if (truncated) @memcpy(issue.message[end..][0..dots.len], dots);
+        issue.size = if (truncated) end + dots.len else end;
+        try self.issues.ensureUnusedCapacity(self.allocator, 1);
+        if (!std.mem.eql(u8, message, issue.text())) {
+            const start = self.issue_details.items.len;
+            try self.issue_details.appendSlice(self.allocator, message);
+            issue.details = .{ .start = start, .end = self.issue_details.items.len };
+        }
+        self.issues.appendAssumeCapacity(issue);
+    }
+
+    pub fn deinit(self: *Index) void {
+        self.symbols.deinit(self.allocator);
+        self.imports.deinit(self.allocator);
+        self.issues.deinit(self.allocator);
+        self.issue_details.deinit(self.allocator);
+        self.folds.deinit(self.allocator);
+        self.definitions.deinit(self.allocator);
+        self.entries.deinit(self.allocator);
+        self.mini.deinit(self.allocator);
+    }
+    pub fn update(self: *Index, doc: *const Doc) !void {
+        if (self.revision == doc.revision) return;
+        try self.outline(doc);
+        self.entries.clear();
+        if (doc.content.items.len <= 512 * 1024) switch (self.lang) {
+            .zig, .zon => try self.parseZig(doc),
+            .zss => try self.parseZss(doc),
+            .cmake => try self.entries.cmake(self.allocator, doc.text()),
+            else => {},
+        };
+        try self.folds.update(self.allocator, doc, self.lang, self.mini.items, self.imports.items);
+        try self.definitions.update(self.allocator, self.lang, doc.text());
+        if (self.lang == .c or self.lang == .cpp) try self.entries.native(self.allocator, &self.definitions);
+        self.revision = doc.revision;
+    }
+
+    /// Project browsing only needs symbols and thumbnail rows. Parsing the
+    /// full AST and running diagnostics is reserved for open documents.
+    pub fn outline(self: *Index, doc: *const Doc) !void {
+        self.revision = null;
+        self.lang = if (doc.isText()) Language.detect(doc.path) else .plain;
+        self.symbols.clearRetainingCapacity();
+        self.imports.clearRetainingCapacity();
+        self.issues.clearRetainingCapacity();
+        self.issue_details.clearRetainingCapacity();
+        self.diagnostics_ready = false;
+        self.mini.clearRetainingCapacity();
+        self.max_columns = 0;
+        var state: Lexer.State = .normal;
+        var declarations: source_languages.Declarations = .{};
+        for (0..doc.lineCount()) |row| {
+            const line = doc.line(row);
+            var lexer = Lexer.forLine(self.lang, doc, row, state);
+            const first = lexer.next();
+            const indent = doc.tabs.width(line[0..if (first) |f| f.start else line.len], 0);
+            const width = if (first) |f| doc.tabs.width(line[f.start..], indent) else 0;
+            self.max_columns = @max(self.max_columns, indent + width);
+            try self.mini.append(self.allocator, .{
+                .indent = @intCast(@min(indent, 65535)),
+                .width = @intCast(@min(width, 65535)),
+                .kind = if (first) |f| f.kind else .normal,
+                .state = state,
+            });
+            if (self.lang == .zss) {
+                if (first) |f| if (f.kind == .function) try self.addSymbol(doc, row, f, .selector);
+                while (lexer.next() != null) {}
+                state = lexer.state;
+                continue;
+            }
+            if (self.lang.foreignSyntax()) {
+                try self.foreignOutline(doc, row, line, first, &lexer);
+                state = lexer.state;
+                continue;
+            }
+            if (self.lang.sourceSyntax()) {
+                try declarations.collect(self, doc, row, first, &lexer);
+                state = lexer.state;
+                continue;
+            }
+            if (self.lang == .csv and row == 0) {
+                var cell = first;
+                while (cell) |tok| : (cell = lexer.next()) {
+                    if (tok.kind != .field) continue;
+                    var name = tok;
+                    if (line[tok.start] == '"' and tok.end >= tok.start + 2 and line[tok.end - 1] == '"') {
+                        name.start += 1;
+                        name.end -= 1;
+                    }
+                    if (name.start < name.end) try self.addSymbol(doc, row, name, .constant);
+                }
+                state = lexer.state;
+                continue;
+            }
+            if (self.lang.structuredSyntax() or self.lang == .zon) {
+                if (structured.symbol(&lexer, first)) |symbol| try self.addSymbol(doc, row, symbol.token, symbol.kind);
+                while (lexer.next() != null) {}
+                state = lexer.state;
+                continue;
+            }
+            if (self.lang != .zig) continue;
+            var token = first orelse continue;
+            while (token.kind == .keyword) {
+                const word = line[token.start..token.end];
+                const func = std.mem.eql(u8, word, "fn");
+                const decl = std.mem.eql(u8, word, "const") or std.mem.eql(u8, word, "var");
+                const next = lexer.next() orelse break;
+                if (func or decl) {
+                    if (func or indent == 0) {
+                        const tag: SymbolKind = if (func) .function else if (next.kind == .type_name) .type_name else .constant;
+                        try self.addSymbol(doc, row, next, tag);
+                    }
+                    break;
+                }
+                token = next;
+            }
+        }
+    }
+    /// Keep literal import spans, not guessed filenames. The same records
+    /// feed import folding and the graph. LSP resolves the selected symbol.
+    fn foreignImport(self: *Index, doc: *const Doc, row: usize, line: []const u8, first: Token) !void {
+        if (first.kind != .keyword and first.kind != .builtin) return;
+        const word = line[first.start..first.end];
+        var rest = std.mem.trimStart(u8, line[first.end..], " \t");
+        const start = doc.startOf(row);
+        switch (self.lang) {
+            .cpp, .c => {
+                const h = cInclude(line, first) orelse return;
+                try self.imports.append(self.allocator, .{ .row = row, .start = start + h.start, .end = start + h.end });
+            },
+            .java, .python => {
+                const from = self.lang == .python and std.mem.eql(u8, word, "from");
+                if (!from and !std.mem.eql(u8, word, "import")) return;
+                if (self.lang == .java and (std.mem.startsWith(u8, rest, "static ") or std.mem.startsWith(u8, rest, "static\t"))) rest = std.mem.trimStart(u8, rest[6..], " \t");
+                while (rest.len > 0) {
+                    var end: usize = 0;
+                    while (end < rest.len and (Lexer.ident(rest[end]) or rest[end] == '.' or (self.lang == .java and (rest[end] == '*' or rest[end] == '$')))) end += 1;
+                    if (end == 0) return;
+                    const offset = start + line.len - rest.len;
+                    try self.imports.append(self.allocator, .{ .row = row, .start = offset, .end = offset + end });
+                    if (from or self.lang != .python) return;
+                    const comma = std.mem.findAny(u8, rest[end..], ",#;") orelse return;
+                    if (rest[end + comma] != ',') return;
+                    rest = std.mem.trimStart(u8, rest[end + comma + 1 ..], " \t");
+                }
+            },
+            else => {},
+        }
+    }
+
+    // A lightweight outline remains useful before the language server is
+    // ready. Precise definitions and references always come from the server.
+    fn foreignOutline(self: *Index, doc: *const Doc, row: usize, line: []const u8, first: ?Token, lexer: *Lexer) !void {
+        if (first) |tok| try self.foreignImport(doc, row, line, tok);
+        var item = first;
+        var previous: ?Token = null;
+        var found = false;
+        while (item) |tok| : (item = lexer.next()) {
+            if (!found) if (previous) |prev| {
+                const word = line[prev.start..prev.end];
+                if (prev.kind == .keyword and (tok.kind == .normal or tok.kind == .function or tok.kind == .type_name)) {
+                    if (std.mem.eql(u8, word, "def")) {
+                        try self.addSymbol(doc, row, tok, .function);
+                        found = true;
+                    } else if (std.mem.eql(u8, word, "class") or std.mem.eql(u8, word, "struct") or std.mem.eql(u8, word, "interface") or std.mem.eql(u8, word, "enum") or std.mem.eql(u8, word, "record")) {
+                        try self.addSymbol(doc, row, tok, .type_name);
+                        found = true;
+                    }
+                } else if (self.lang != .python and tok.kind == .function and (prev.kind == .type_name or prev.kind == .normal or std.mem.endsWith(u8, line[0..tok.start], "::")) and std.mem.findAny(u8, line[0..tok.start], "=({") == null) {
+                    try self.addSymbol(doc, row, tok, .function);
+                    found = true;
+                }
+            };
+            previous = tok;
+        }
+    }
+    pub fn addSymbol(self: *Index, doc: *const Doc, row: usize, t: Token, kind: SymbolKind) !void {
+        const start = doc.startOf(row);
+        try self.symbols.append(self.allocator, .{ .row = row, .start = start + t.start, .end = start + t.end, .kind = kind });
+    }
+    fn parseZig(self: *Index, doc: *const Doc) !void {
+        var tree = try std.zig.Ast.parse(self.allocator, doc.text(), .{ .mode = if (self.lang == .zon) .zon else .zig });
+        defer tree.deinit(self.allocator);
+        if (self.lang == .zig) try self.entries.zig(self.allocator, doc, &tree);
+        // Token matching also works in a partially typed document. Quoted
+        // examples and comments cannot accidentally become dependency links.
+        var i: std.zig.Ast.TokenIndex = 0;
+        while (i + 3 < tree.tokens.len) : (i += 1) {
+            if (tree.tokenTag(i) != .builtin or tree.tokenTag(i + 1) != .l_paren or
+                tree.tokenTag(i + 2) != .string_literal or tree.tokenTag(i + 3) != .r_paren) continue;
+            const header = std.mem.eql(u8, tree.tokenSlice(i), "@cInclude");
+            if (!header and !std.mem.eql(u8, tree.tokenSlice(i), "@import")) continue;
+            const start = tree.tokenStart(i + 2) + 1;
+            const end = start + tree.tokenSlice(i + 2).len - 2;
+            if (start >= end or end > doc.text().len) continue;
+            try self.imports.append(self.allocator, .{ .start = start, .end = end, .row = doc.rowAt(start), .c_include = header });
+        }
+        var out = std.Io.Writer.Allocating.init(self.allocator);
+        defer out.deinit();
+        for (tree.errors[0..@min(tree.errors.len, 64)]) |err| {
+            const pos = @min(doc.content.items.len, tree.tokenStart(err.token) + tree.errorOffset(err));
+            const row = doc.rowAt(pos);
+            out.clearRetainingCapacity();
+            tree.renderError(err, &out.writer) catch return error.OutOfMemory;
+            try self.addIssue(.{ .row = row, .col = doc.tabs.width(doc.content.items[doc.startOf(row)..pos], 0) }, out.written());
+        }
+    }
+    fn parseZss(self: *Index, doc: *const Doc) !void {
+        var diagnostic: Parser.Diagnostic = undefined;
+        var parser: Parser = .{ .source = doc.text(), .diagnostic = &diagnostic };
+        readRules(&parser) catch {
+            try self.addIssue(.{ .row = diagnostic.line - 1, .col = diagnostic.column - 1 }, diagnostic.message);
+        };
+    }
+    fn readRules(parser: *Parser) !void {
+        while (try parser.nextRule()) |_| {
+            while (try parser.nextDeclaration()) |_| {}
+        }
+    }
+};
+
+test "Zig diagnostics reflect the current revision and symbols use byte offsets" {
+    var doc = try Doc.init(std.testing.allocator, "demo.zig", "// 中文\npub fn main() void {\n");
+    defer doc.deinit();
+    var index: Index = .{ .allocator = std.testing.allocator };
+    defer index.deinit();
+    try index.update(&doc);
+    try std.testing.expect(index.issues.items.len != 0);
+    try std.testing.expectEqualStrings("main", index.symbols.items[0].name(&doc));
+    doc.move(doc.text().len, false);
+    try doc.insert("}\n");
+    try index.update(&doc);
+    try std.testing.expectEqual(0, index.issues.items.len);
+}
+
+test "ZSS outline keeps the role, preset and state in a selector" {
+    var doc = try Doc.init(std.testing.allocator, "colors.zss", "  @segment.matte:selected { color: #ffc077; }\n@dropdown { extends: @button; }\n");
+    defer doc.deinit();
+    var index: Index = .{ .allocator = std.testing.allocator };
+    defer index.deinit();
+    try index.update(&doc);
+    try std.testing.expectEqual(0, index.issues.items.len);
+    try std.testing.expectEqual(2, index.symbols.items.len);
+    try std.testing.expectEqualStrings("@segment.matte:selected", index.symbols.items[0].name(&doc));
+    try std.testing.expectEqualStrings("@dropdown", index.symbols.items[1].name(&doc));
+}
+
+test "ZSS outline skips comment text and reports malformed declarations" {
+    var doc = try Doc.init(std.testing.allocator, "colors.zss", "/*\n#hidden { }\n*/\n#editor { width: fill }");
+    defer doc.deinit();
+    var index: Index = .{ .allocator = std.testing.allocator };
+    defer index.deinit();
+    try index.update(&doc);
+    try std.testing.expectEqual(1, index.symbols.items.len);
+    try std.testing.expectEqualStrings("#editor", index.symbols.items[0].name(&doc));
+    try std.testing.expectEqual(1, index.issues.items.len);
+}
+
+test "dependency links come from import tokens and follow edits independently" {
+    var doc = try Doc.init(std.testing.allocator, "a.zig", "// @import(\"bad.zig\")\nconst abc = @import(\n \"中文.zig\"\n);");
+    defer doc.deinit();
+    try doc.index.update(&doc);
+    try std.testing.expectEqual(1, doc.index.imports.items.len);
+    try std.testing.expectEqualStrings("中文.zig", doc.index.imports.items[0].name(&doc));
+    try std.testing.expectEqual(2, doc.index.imports.items[0].row);
+    doc.select(0, doc.text().len);
+    try doc.insert("const api = @cImport({ @cInclude(\"gain.h\"); }); // @cInclude(\"skip.h\")");
+    try doc.index.update(&doc);
+    try std.testing.expectEqual(1, doc.index.imports.items.len);
+    try std.testing.expect(doc.index.imports.items[0].c_include);
+    try std.testing.expectEqualStrings("gain.h", doc.index.imports.items[0].name(&doc));
+    doc.select(0, doc.text().len);
+    try doc.insert("const abc = 42;\n");
+    try doc.index.update(&doc);
+    try std.testing.expectEqual(0, doc.index.imports.items.len);
+}
+
+test "only actual imports form a foldable group and dependency spans stay in source order" {
+    for ([_]struct { []const u8, []const u8, []const u8, usize }{
+        .{ "core.cpp", "// #include <ignore>\n# include <a/b.h>\n#include \"local.hpp\"\n\nvoid f();\n", "a/b.h", 2 },
+        .{ "Main.java", "/* import java.util.Map; */\nimport java.net.URL;\nimport static java.lang.Math.*;\n", "java.net.URL", 2 },
+        .{ "demo.py", "\"import hidden\"\nfrom pkg.api import calc\nimport sys, os as files # , unused\n", "pkg.api", 3 },
+        .{ "pkg.go", "// import \"ignored\"\nimport \"fmt\"\nimport f \"io/fs\"\n", "fmt", 2 },
+        .{ "main.rs", "// use hidden;\nuse std::io;\nuse std::fs::{self, File};\n", "std::io", 2 },
+        .{ "app.cs", "// using Hidden;\nusing System.Text;\nusing static System.Math;\nusing var ignored = new Unrelated();", "System.Text", 2 },
+        .{ "app.ts", "// import './hidden'\nimport { type Widget } from './widget';\nexport * from './ui';\n", "./widget", 2 },
+        .{ "build.gradle", "// import no\nimport foo.Bar\nimport org.gradle.api.*\n", "foo.Bar", 2 },
+        .{ "lib.zig", "// module\nconst std = @import(\"std\");\nconst dep = @import(\"dep.zig\");\n", "std", 2 },
+    }) |case| {
+        var doc = try Doc.init(std.testing.allocator, case[0], case[1]);
+        defer doc.deinit();
+        try doc.index.update(&doc);
+        try std.testing.expectEqual(case[3], doc.index.imports.items.len);
+        try std.testing.expectEqualStrings(case[2], doc.index.imports.items[0].name(&doc));
+        try std.testing.expectEqual(2, doc.index.folds.at(1).?.last);
+    }
+}
+
+test "grouped and aliased dependencies retain their module name and physical row" {
+    const t = std.testing;
+    for ([_]struct { []const u8, []const u8, []const u8, usize, []const u8, usize }{
+        .{ "app.go", "import (\n  \"fmt\"\n  // \"hidden\"\n  alias \"io/fs\"\n)\nvar s = \"ignored\"", "fmt", 1, "io/fs", 3 },
+        .{ "app.rs", "pub use crate::ui;\nuse std::io::{self, Write};", "crate::ui", 0, "std::io", 1 },
+        .{ "app.cs", "global using static System.Math;\nusing IO = System.IO;\nusing var reader = stream;", "System.Math", 0, "System.IO", 1 },
+        .{ "app.ts", "import {\n  type Foo, Bar,\n} from\n  './names';\nexport const x = 'unused';\nimport './polyfill';\nimport('lazy');", "./names", 3, "./polyfill", 5 },
+    }) |case| {
+        var doc = try Doc.init(t.allocator, case[0], case[1]);
+        defer doc.deinit();
+        try doc.index.update(&doc);
+        const imports = doc.index.imports.items;
+        try t.expectEqual(2, imports.len);
+        try t.expectEqualStrings(case[2], imports[0].name(&doc));
+        try t.expectEqual(case[3], imports[0].row);
+        try t.expectEqualStrings(case[4], imports[1].name(&doc));
+        try t.expectEqual(case[5], imports[1].row);
+        if (doc.index.lang == .typescript) {
+            try t.expectEqual(1, doc.index.symbols.items.len);
+            try t.expectEqualStrings("x", doc.index.symbols.items[0].name(&doc));
+        }
+    }
+}
+
+test "language scanners share the LSP file type, outline and fold rows" {
+    const t = std.testing;
+    const Fixture = struct { []const u8, Language, []const u8, []const u8, usize, usize };
+    for ([_]Fixture{
+        .{ "app.zon", .zon, ".{\n  .port = 8080,\n}", "port", 0, 2 },
+        .{ "app.jsonc", .json, "{\n  \"path\": \"}\",\n  // } ignored\n  \"list\": []\n}", "path", 0, 4 },
+        .{ "Cargo.toml", .toml, "[package]\nname = \"sample\"\nabout = '''一\n[inside]\n'''\n\n[deps]\na = 1", "package", 0, 4 },
+        .{ "ci.YML", .yaml, "build:\n  name: Test\n  steps:\n    - run: build\ninfo: 0", "build", 0, 3 },
+        .{ "doc.yaml", .yaml, "title: |\n  # a literal\n  inner: text\nkey: val", "title", 0, 2 },
+        .{ "index.htm", .html, "<Section>\n  <img alt=\">\">\n  <!-- </section> -->\n</section>", "Section", 0, 3 },
+        .{ "ui.xml", .xml, "<ui:Root>\n  <opt\n    value=\"x > y\" />\n  <![CDATA[</ui:Root>]]>\n</ui:Root>", "ui:Root", 0, 4 },
+        .{ "theme.css", .css, ".toolbar:hover {\n  content: \"}\";\n  color: #12ab34;\n}", ".toolbar", 0, 3 },
+        .{ "README.md", .markdown, "# 中文\n## A\n```zig\n# ignored\n```\n\n# Next", "中文", 0, 4 },
+        .{ "CMakeLists.txt", .cmake, "FUNCTION(build)\n  #[=[\n  endfunction()\n  ]=]\nendfunction()", "build", 0, 4 },
+        .{ "arch.S", .assembly, "main:\n  mov %rax, %rbx\n  ret\n\nexit:\n  ret", "main", 0, 2 },
+        .{ "sample.go", .go, "func (b *Builder) Run() {\n  s := \x60}\nfunc fake() {\x60\n}", "Run", 0, 3 },
+        .{ "main.rs", .rust, "pub fn parse<'a>() {\n  /* nested /* } */\n  fn hidden() { */\n  let s = r##\"} \"#\n  fn fake() {\"##;\n}", "parse", 0, 5 },
+        .{ "App.cs", .csharp, "#region API\npublic class App {\n  string s = @\"\"\"}\n  public void Fake() {\";\n}\n#endregion", "App", 0, 5 },
+        .{ "helper.sh", .shell, "build() {\n  cat <<-'EOF'\n  bad() { }\n\tEOF\n}", "build", 0, 4 },
+        .{ ".bashrc", .shell, "if test -f file; then\n  echo $((1 << 2))\n  echo fi\n  load() { echo done; }\nfi", "load", 0, 4 },
+        .{ "module.psm1", .powershell, "FuNcTiOn Get-Data {\n  $msg = @\"\nfunction Fake { }\n\"@\n}", "Get-Data", 0, 4 },
+        .{ "config.ps1", .powershell, "$Config = @{\n  Key = '}'\n}", "$Config", 0, 2 },
+        .{ "data.CSV", .csv, "\"名字,分类\",value\n\"line one \"\"}\nline two\",42", "名字,分类", 1, 2 },
+        .{ "data.tsv", .csv, "first\tsecond\n1\t\"hello\nworld\"", "first", 1, 2 },
+        .{ "page.tsx", .typescript, "export function Page() {\n  const s = \x60}\n  function hidden() {\x60\n  return <div>{s}</div>\n}", "Page", 0, 4 },
+        .{ "test.ts", .typescript, "function check(s: string) {\n  return /[}/]/gi.test(s);\n}", "check", 0, 2 },
+        .{ "app.gradle", .gradle, "dependencies {\n  implementation 'org:lib:1.0'\n}", "dependencies", 0, 2 },
+        .{ "build.gradle.kts", .gradle, "tasks.register(\"hello\") {\n  val x = \"\"\"}\n  fun hidden() {\"\"\"\n}", "hello", 0, 3 },
+        .{ "pom.xml", .maven, "<project>\n  <version>${revision}</version>\n  <!-- </project> -->\n</project>", "project", 0, 3 },
+        .{ "test.ll", .llvm_ir, "define dso_local i32 @\"some name\"() {\n  ret i32 0 ; }\n}   ; done", "some name", 0, 2 },
+        .{ "lower.mlir", .mlir, "func.func @main() {\n  // }\n  return\n}", "main", 0, 3 },
+        .{ "test.mir", .mir, "---\nname: run\nbody: |\n  bb.0:\n    RET 0\n...", "run", 2, 4 },
+    }) |fixture| {
+        var doc = try Doc.init(t.allocator, fixture[0], fixture[2]);
+        defer doc.deinit();
+        try doc.index.update(&doc);
+        const index = &doc.index;
+        try t.expectEqual(fixture[1], index.lang);
+        try t.expect(index.lang.usesServer());
+        try t.expect(index.symbols.items.len != 0);
+        try t.expectEqualStrings(fixture[3], index.symbols.items[0].name(&doc));
+        const range = index.folds.at(fixture[4]) orelse return error.ExpectedFold;
+        try t.expectEqual(fixture[5], range.last);
+        if (fixture[1] == .markdown) {
+            try t.expectEqual(3, index.symbols.items.len);
+            try t.expectEqual(4, index.folds.at(1).?.last);
+            try t.expectEqual(4, index.folds.at(2).?.last);
+        }
+        if (fixture[1] == .xml) try t.expectEqual(2, index.folds.at(1).?.last);
+        if (fixture[1] == .yaml and fixture[0].len == 8) try t.expectEqual(2, index.symbols.items.len);
+    }
+}
+
+test "TSX component names keep their tag color and division remains an operator" {
+    const t = std.testing;
+    const s = "return <Widget.X>{a / b / c}</Widget.X>";
+    var lex = Lexer{ .lang = .typescript, .line = s, .tsx = true };
+    var tags: usize = 0;
+    var divisions: usize = 0;
+    while (lex.next()) |tok| {
+        if (s[tok.start] == '<') {
+            try t.expectEqual(Kind.type_name, tok.kind);
+            tags += 1;
+        } else if (s[tok.start] == '/') {
+            try t.expectEqual(Kind.punctuation, tok.kind);
+            divisions += 1;
+        }
+    }
+    try t.expectEqual(2, tags);
+    try t.expectEqual(2, divisions);
+}
+
+test "incomplete structured tokens always advance by whole UTF-8 code points" {
+    const t = std.testing;
+    const lines = [_][]const u8{
+        "中文/α",
+        "a:",
+        "<<![CDATA[",
+        "-->",
+        "'# '火'",
+        "````",
+        "````",
+        "[[]]",
+        ".$",
+        "</",
+        "function(a)",
+        "$ENV{",
+        "===",
+        "-0.001e-3",
+        "###",
+        "&",
+        "![image",
+        "### 🎨",
+        "      ",
+        "#[==[",
+        "]=]",
+        "]==]",
+        "`a",
+        "''",
+        "/*",
+        "*/",
+        "'''",
+        "'''",
+        ">",
+        "   中文 🔍",
+        "下一行",
+    };
+    for (std.meta.tags(Language)) |lang| {
+        if (!lang.structuredSyntax() and !lang.sourceSyntax()) continue;
+        var state: Lexer.State = .normal;
+        for (lines) |line| {
+            var lex = Lexer{ .line = line, .lang = lang, .state = state };
+            while (lex.next()) |token| {
+                try t.expect(token.end > token.start and token.end <= line.len);
+                try t.expect(std.unicode.utf8ValidateSlice(line[token.start..token.end]));
+            }
+            try t.expectEqual(line.len, lex.pos);
+            state = lex.state;
+        }
+    }
+}
+
+test "assembly recognises Intel, AT&T and ARM registers without matching symbols" {
+    const t = std.testing;
+    for ([_][]const u8{ "%RAX", "xmm15", "r8D", "x19", "AL", "sp" }) |word| try t.expect(structured.isRegister(word));
+    for ([_][]const u8{ "entry", "x32", "rax_0", "v22_start", "%data" }) |word| try t.expect(!structured.isRegister(word));
+}
+
+test "long Markdown delimiter runs stay whole and broken links do not hide the next label" {
+    const t = std.testing;
+    var run: [65536]u8 = undefined;
+    @memset(&run, '_');
+    var line = Lexer{ .line = &run, .lang = .markdown };
+    const first = line.next().?;
+    try t.expectEqual(Kind.normal, first.kind);
+    try t.expectEqual(run.len, first.end);
+    try t.expectEqual(null, line.next());
+    const sample = "open [label [链接](file.md) and *emphasis*";
+    line = .{ .line = sample, .lang = .markdown };
+    try t.expectEqual(Kind.normal, line.next().?.kind);
+    try t.expectEqual(Kind.normal, line.next().?.kind);
+    const link = line.next().?;
+    try t.expectEqual(Kind.function, link.kind);
+    try t.expectEqualStrings("[链接](file.md)", sample[link.start..link.end]);
+    _ = line.next();
+    try t.expectEqual(Kind.keyword, line.next().?.kind);
+}
+
+test "CSS selector lookahead advances after declaration boundaries" {
+    const t = std.testing;
+    var line = Lexer{ .line = "a:hover:active {color:red; width:5px;} b:hover {}", .lang = .css };
+    var names: usize = 0;
+    var fields: usize = 0;
+    while (line.next()) |token| {
+        if (token.kind == .type_name) names += 1;
+        if (token.kind == .field) fields += 1;
+    }
+    try t.expectEqual(@as(usize, 5), names);
+    try t.expectEqual(@as(usize, 2), fields);
+}

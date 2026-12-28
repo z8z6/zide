@@ -1,0 +1,7 @@
+.{
+    .name = .zide_ui,
+    .fingerprint = 0x9b03e5f74b6d7d83,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "README.md", "STYLING.md", "src", "examples" },
+}

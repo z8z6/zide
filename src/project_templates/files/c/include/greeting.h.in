@@ -1,0 +1,6 @@
+#ifndef APP_GREETING_H
+#define APP_GREETING_H
+
+static const char app_greeting[] = "Hello, world!";
+
+#endif

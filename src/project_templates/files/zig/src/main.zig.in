@@ -1,0 +1,11 @@
+const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    try std.Io.File.stdout().writeStreamingAll(init.io, greeting ++ "\n");
+}
+
+const greeting = "Hello, world!";
+
+test "greeting is not empty" {
+    try std.testing.expect(greeting.len > 0);
+}

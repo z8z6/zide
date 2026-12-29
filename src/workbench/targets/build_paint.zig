@@ -1,5 +1,7 @@
 //! Compact workbench layout. The left rail collapses into an entry picker
 //! in narrow docks. Long target lists only produce hits for visible rows.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const m = @import("../../build/model.zig");
 const ui = @import("../interface.zig");
@@ -60,12 +62,12 @@ fn roots(p: *Panel, c: C, b: R, layer: *Layer, compact: bool) !void {
     try c.vline(right(b) - 1, b.y, b.height, ui.alpha(colors.ink, 0.095));
     const h = rect(b.x + 7, b.y + 6, b.width - 14, 26);
     const end = right(h) - if (compact) @as(f32, 25) else 0;
-    if (compact) try c.flatTool(rect(end, h.y, 25, 26), p.action(.cancel), .close, c.tr("关闭"), false);
-    try c.fittedTitle(rect(h.x + 4, h.y, @max(0, end - h.x - 109), 26), c.tr("构建入口"), 12.2, .strong, colors.ink);
-    try c.flatTool(rect(end - 103, h.y, 25, 26), p.action(.attach), .folder_open, c.tr("添加构建入口"), false);
-    try c.flatTool(rect(end - 77, h.y, 25, 26), p.action(.new_command), .plus, c.tr("新建自定义命令"), false);
-    try c.flatTool(rect(end - 51, h.y, 25, 26), p.action(.manage), .more, c.tr("管理附加目录"), false);
-    try c.flatTool(rect(end - 25, h.y, 25, 26), p.action(.refresh), .refresh, c.tr("重新扫描"), false);
+    if (compact) try c.flatTool(rect(end, h.y, 25, 26), p.action(.cancel), .close, sharedText(.close), false);
+    try c.fittedTitle(rect(h.x + 4, h.y, @max(0, end - h.x - 109), 26), translate(.build_projects), 12.2, .strong, colors.ink);
+    try c.flatTool(rect(end - 103, h.y, 25, 26), p.action(.attach), .folder_open, translate(.attach_project), false);
+    try c.flatTool(rect(end - 77, h.y, 25, 26), p.action(.new_command), .plus, translate(.new_command), false);
+    try c.flatTool(rect(end - 51, h.y, 25, 26), p.action(.manage), .more, translate(.manage_attached_directories), false);
+    try c.flatTool(rect(end - 25, h.y, 25, 26), p.action(.refresh), .refresh, translate(.rescan), false);
     const view = rect(b.x + 5, bottom(h) + 3, b.width - 10, @max(0, b.height - 41));
     const list = book.entries.items;
     var buttons: std.ArrayList(usize) = .empty;
@@ -113,7 +115,7 @@ fn roots(p: *Panel, c: C, b: R, layer: *Layer, compact: bool) !void {
         if (pin) try area.icon(rect(right(r) - 25, y, 20, 42), .crosshair, 13, c.list.theme.iconColor(.crosshair));
     }
     try hover.paint();
-    if (buttons.items.len == 0 and view.height > 50) try area.center(view, c.tr("未发现构建入口"), 12, colors.sub);
+    if (buttons.items.len == 0 and view.height > 50) try area.center(view, translate(.no_build_projects_found), 12, colors.sub);
 }
 fn profiles(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
     const mgr = &layer.builds;
@@ -121,7 +123,7 @@ fn profiles(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
     const book = mgr.book().?;
     var indices: std.ArrayList(usize) = .empty;
     for (book.entries.items, 0..) |entry, i| if (Panel.sameGroup(entry, ctx)) try indices.append(c.scratch, i);
-    try c.label(rect(b.x + 4, b.y, b.width, 25), c.tr("选择配置"), 12.2, colors.sub);
+    try c.label(rect(b.x + 4, b.y, b.width, 25), translate(.choose_configuration), 12.2, colors.sub);
     const view = rect(b.x, b.y + 27, b.width, @max(0, b.height - 27));
     const area = c.clipped(view);
     const top = try p.profiles.begin(area, p.action(.profiles_scroll), view, f(indices.items.len) * 42);
@@ -150,9 +152,9 @@ fn heading(p: *Panel, c: C, b: R, ctx: m.Context, compact: bool) !f32 {
     const colors = c.colors();
     const minimal = b.height < 256;
     const start = b.x + (if (compact) @as(f32, 28) else 0);
-    if (compact) try c.flatTool(rect(b.x - 3, b.y, 26, 27), p.action(.pick_root), .sidebar, c.tr("构建入口"), false);
+    if (compact) try c.flatTool(rect(b.x - 3, b.y, 26, 27), p.action(.pick_root), .sidebar, translate(.build_projects), false);
     const edit = rect(right(b) - 26, b.y, 26, 27);
-    try c.flatTool(edit, p.action(.edit), .sliders, c.tr(if (ctx.kind == .custom) "编辑自定义命令" else "配置参数"), false);
+    try c.flatTool(edit, p.action(.edit), .sliders, translate(if (ctx.kind == .custom) .edit_custom_command else .configure_arguments), false);
     var end = edit.x - 4;
     if (ctx.kind != .custom) {
         const w = @min(254, @max(72, (end - start) * 0.43));
@@ -164,11 +166,11 @@ fn heading(p: *Panel, c: C, b: R, ctx: m.Context, compact: bool) !f32 {
     if (end > start + 10) try c.fittedTitle(rect(start, b.y, end - start, 27), title, 14.3, .strong, colors.ink);
     var y = b.y + 33;
     if (minimal or p.profile_chooser) return y;
-    try pathRow(c, rect(b.x + 2, y, b.width - 4, 19), c.tr("源码根目录"), ctx.root);
+    try pathRow(c, rect(b.x + 2, y, b.width - 4, 19), translate(.source_root), ctx.root);
     y += 19;
     if (ctx.binary.len > 0) {
         const row = rect(b.x + 2, y, b.width - 4, 19);
-        try pathRow(c, row, c.tr("构建目录"), ctx.binary);
+        try pathRow(c, row, translate(.build_directory), ctx.binary);
         if (ctx.managed_variant) _ = try c.hit(row, p.action(.edit), ctx.binary);
         y += 19;
     }
@@ -193,13 +195,13 @@ fn search(p: *Panel, c: C, r: R, ctx: m.Context, active: bool) !void {
     state.focused = active and p.focused;
     p.box.placeholder = if (p.mode == .tests) "搜索测试…" else "搜索目标…";
     try p.box.paint(c, box, state);
-    if (!p.box.clearBounds(box).empty()) _ = try c.hit(p.box.clearBounds(box), p.action(.clear), c.tr("清空搜索"));
+    if (!p.box.clearBounds(box).empty()) _ = try c.hit(p.box.clearBounds(box), p.action(.clear), translate(.clear_search));
     if (tools) {
         var parts: [3]C.Segment = undefined;
-        parts[0] = .{ .action = p.action(.all), .label = if (wide) c.tr("项目目标") else "", .icon = .crosshair, .tip = c.tr("项目目标") };
-        if (related) parts[1] = .{ .action = p.action(.related), .label = if (wide) c.tr("当前文件") else "", .icon = .file, .tip = c.tr("当前文件的构建目标") };
+        parts[0] = .{ .action = p.action(.all), .label = if (wide) translate(.project_targets) else "", .icon = .crosshair, .tip = translate(.project_targets) };
+        if (related) parts[1] = .{ .action = p.action(.related), .label = if (wide) translate(.current_file) else "", .icon = .file, .tip = translate(.targets_for_current_file) };
         const generator_index: usize = if (related) 2 else 1;
-        if (native) parts[generator_index] = .{ .action = p.action(.generator), .label = if (wide) "Ninja" else "", .icon = .hammer, .tip = c.tr("读取 Ninja 全部目标") };
+        if (native) parts[generator_index] = .{ .action = p.action(.generator), .label = if (wide) "Ninja" else "", .icon = .hammer, .tip = translate(.list_all_ninja_targets) };
         try c.segments(rect(right(box) + 7, r.y, group, 27), parts[0 .. generator_index + @as(usize, @intFromBool(native))], if (p.generator) generator_index else @intFromBool(p.related));
     }
     if (query) {
@@ -217,24 +219,24 @@ fn rows(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
     const count = p.rows.items.len;
     const pin = mgr.book().?.settings.active;
     const report = &layer.output.tests.report;
-    const caption = if (p.generator) "Ninja" else if (p.related) c.tr("当前文件") else if (p.mode == .build) c.tr("构建目标") else if (ctx.kind == .cmake) "CTest" else c.tr("测试任务");
+    const caption = if (p.generator) "Ninja" else if (p.related) translate(.current_file) else if (p.mode == .build) translate(.build_targets) else if (ctx.kind == .cmake) "CTest" else translate(.test_tasks);
     const heading_box = rect(b.x + 4, b.y, b.width - 8, 25);
     const label = try c.format("{s}   {d} / {d}", .{ caption, count, all.len });
     const state: Str = if (mgr.busy()) |busy| switch (busy) {
-        .scan => c.tr("正在扫描…"),
-        .related => c.tr("正在分析依赖…"),
-        .probe, .generator => c.tr("正在读取…"),
+        .scan => translate(.scanning),
+        .related => translate(.resolving_dependencies),
+        .probe, .generator => translate(.loading),
     } else if (!ctx.complete(p.mode) and !p.generator)
-        (if (all.len != 0) c.tr("预览") else if (ctx.kind == .cmake and p.mode == .build) c.tr("需要配置") else if (ctx.kind == .cmake) c.tr("未读取") else c.tr("预览"))
+        (if (all.len != 0) sharedText(.preview) else if (ctx.kind == .cmake and p.mode == .build) translate(.configure_first) else if (ctx.kind == .cmake) translate(.not_loaded) else sharedText(.preview))
     else if (p.mode == .tests and report.matches(ctx) and b.width >= 380)
-        try c.format("{s} {d}   ·   {s} {d}   ·   {s} {d}", .{ c.tr("通过"), report.passed, c.tr("失败"), report.failed, c.tr("跳过"), report.skipped })
-    else if (mgr.book().?.find(pin.key) == mgr.index) c.tr("当前入口") else "";
+        try c.format("{s} {d}   ·   {s} {d}   ·   {s} {d}", .{ translate(.passed), report.passed, translate(.failed), report.failed, translate(.skipped), report.skipped })
+    else if (mgr.book().?.find(pin.key) == mgr.index) translate(.active_project) else "";
     const group = p.auxiliary_count > 0 and mgr.busy() == null;
     const title_w = if (group) @max(0, heading_box.width - @min(139, heading_box.width * 0.52)) else if (state.len == 0) heading_box.width else @min(215, heading_box.width * 0.60);
     try c.fittedTitle(rect(heading_box.x, heading_box.y, title_w, 25), label, 11.5, .strong, colors.sub);
     if (group) {
         const box = rect(heading_box.x + title_w, b.y + 1, heading_box.width - title_w, 23);
-        const tip = c.tr("辅助目标");
+        const tip = translate(.utility_targets);
         const detail = try c.format("{s}  {d}", .{ tip, p.auxiliary_count });
         const w = @min(box.width - 18, c.font(.ui, 11.5).width(detail) + 4);
         const h = try c.hit(box, p.action(.auxiliary), tip);
@@ -247,7 +249,7 @@ fn rows(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
     if (view.empty()) return;
     const area = c.clipped(view);
     if (count == 0) {
-        const msg = if (mgr.busy() != null) state else if (p.box.value().len > 0) c.tr("没有匹配项") else if (p.related) c.tr("当前文件没有关联目标") else if (ctx.kind == .cmake and !ctx.configured) c.tr("未配置") else if (!ctx.complete(p.mode)) c.tr("未读取") else if (p.mode == .tests) c.tr("没有可用的测试任务") else c.tr("没有可用目标");
+        const msg = if (mgr.busy() != null) state else if (p.box.value().len > 0) sharedText(.no_matches) else if (p.related) translate(.no_targets_use_this_file) else if (ctx.kind == .cmake and !ctx.configured) translate(.not_configured) else if (!ctx.complete(p.mode)) translate(.not_loaded) else if (p.mode == .tests) translate(.no_tests_available) else translate(.no_targets_available);
         return area.center(view, msg, 12, colors.muted);
     }
     const h: f32 = 25;
@@ -294,7 +296,7 @@ fn rows(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
         try area.icon(rect(r.x + 4, r.y, 21, r.height), symbol, 13.6, color);
         const label_text = if (testing) t.name else ctx.label(t.name);
         const detail = if (!m.eq(label_text, t.name)) t.name else t.detail;
-        const role = if (testing) c.tr("测试") else if (runnable) c.tr("可执行程序") else c.tr("构建");
+        const role = if (testing) translate(.tests) else if (runnable) translate(.executable_program) else translate(.build);
         const role_width: f32 = if (r.width >= 275 and !p.generator and p.mode == .build) 86 else 0;
         const end_x = if (role_width > 0) right(r) - 32 - role_width else right(body);
         const content_width = end_x - body.x;
@@ -359,17 +361,17 @@ fn footer(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
             x -= 5;
             if (x - b.x > 130 and ctx.kind != .zig and ctx.kind != .gradle) {
                 x -= 28;
-                try c.flatTool(rect(x, y, 26, 26), p.action(.debug), .debug, c.tr("启动调试"), false);
+                try c.flatTool(rect(x, y, 26, 26), p.action(.debug), .debug, translate(.start_debugging), false);
             }
         }
         if (ctx.kind == .cmake and x - b.x > 88) {
             x -= 28;
-            try c.flatTool(rect(x, y, 26, 26), p.action(.configure), .sliders, c.tr(if (ctx.configured) "重新配置并读取目标" else "配置并读取目标"), false);
+            try c.flatTool(rect(x, y, 26, 26), p.action(.configure), .sliders, translate(if (ctx.configured) .reconfigure_and_load_targets else .configure_load), false);
         }
     } else if (@import("actions.zig").launchActive(layer, .tests)) {
         const w: f32 = if (b.width >= 118) 96 else 29;
         x -= w;
-        if (w > 30) try c.textButton(rect(x, y, w, 27), p.action(.stop), .{ .icon = .stop, .label = "停止测试" }) else try c.flatTool(rect(x, y, w, 27), p.action(.stop), .stop, c.tr("停止测试"), false);
+        if (w > 30) try c.textButton(rect(x, y, w, 27), p.action(.stop), .{ .icon = .stop, .label = "停止测试" }) else try c.flatTool(rect(x, y, w, 27), p.action(.stop), .stop, translate(.stop_tests), false);
     } else {
         if (custom == null or custom.?.@"test".len > 0) {
             const w: f32 = if (wide) 129 else 91;
@@ -380,30 +382,30 @@ fn footer(p: *Panel, c: C, b: R, layer: *Layer, ctx: m.Context) !void {
         if (selected != null and !selected.?.disabled and x > b.x + 53) {
             const w: f32 = if (x - b.x > 135) 102 else 30;
             x -= w;
-            if (w > 30) try c.textButton(rect(x, y, w, 27), p.action(.launch), .{ .icon = .flask, .label = "运行选中", .style = .primary }) else try c.flatTool(rect(x, y, w, 27), p.action(.launch), .flask, c.tr("运行选中"), false);
+            if (w > 30) try c.textButton(rect(x, y, w, 27), p.action(.launch), .{ .icon = .flask, .label = "运行选中", .style = .primary }) else try c.flatTool(rect(x, y, w, 27), p.action(.launch), .flask, translate(.run_selected), false);
             x -= 5;
         }
     }
     if (x - b.x > 28) {
         const pin_text = if (pinned) "当前目标" else "设为当前";
         if (x - b.x > 138) try c.textButton(rect(b.x, y, 101, 27), p.action(.pin), .{ .label = pin_text, .icon = .crosshair, .style = .subtle }) else try c.flatTool(rect(b.x, y, 26, 26), p.action(.pin), .crosshair, c.tr(pin_text), pinned);
-        if (x - b.x > 60) try c.flatTool(rect(b.x + (if (x - b.x > 138) @as(f32, 106) else 29), y, 26, 26), p.action(.show_output), .log, c.tr("查看任务输出"), false);
+        if (x - b.x > 60) try c.flatTool(rect(b.x + (if (x - b.x > 138) @as(f32, 106) else 29), y, 26, 26), p.action(.show_output), .log, translate(.show_task_output), false);
     }
 }
 
 pub fn retry(p: *Panel, c: C, b: R) !void {
-    try c.textButton(ui.mid(b, @min(132, b.width - 8), 28), p.action(.refresh), .{ .label = c.tr("重新扫描"), .icon = .refresh });
+    try c.textButton(ui.mid(b, @min(132, b.width - 8), 28), p.action(.refresh), .{ .label = translate(.rescan), .icon = .refresh });
 }
 
 pub fn paint(p: *Panel, c: C, b: R, layer: *Layer, active: bool) !void {
     if (b.width < 110 or b.height < 54) return;
     const colors = c.colors();
     const mgr = &layer.builds;
-    if (layer.ws.remote() != null) return c.center(b, c.tr("构建入口仅支持本地工作区"), 12.5, colors.sub);
-    if (layer.ws.folders.paths.len == 0) return c.center(b, c.tr("未打开工作区"), 12.5, colors.sub);
+    if (layer.ws.remote() != null) return c.center(b, translate(.build_projects_are_available_in_local_workspaces), 12.5, colors.sub);
+    if (layer.ws.folders.paths.len == 0) return c.center(b, translate(.no_workspace_open), 12.5, colors.sub);
     const book = mgr.book() orelse {
         if (mgr.problem != null) return retry(p, c, b);
-        return c.center(b, c.tr("正在扫描…"), 12, colors.sub);
+        return c.center(b, translate(.scanning), 12, colors.sub);
     };
     if (book.invalid_settings) return retry(p, c, b);
     if (p.form.kind != .none) return p.form.paint(p, c, b, layer, active);
@@ -416,7 +418,7 @@ pub fn paint(p: *Panel, c: C, b: R, layer: *Layer, active: bool) !void {
     const main = rect(b.x + side + 11, b.y + 8, b.width - side - 22, b.height - 16);
     const ctx = mgr.current() orelse {
         const mid = ui.cx(main);
-        try c.center(rect(main.x, ui.cy(main) - 44, main.width, 27), c.tr("未发现构建入口"), 13, colors.sub);
+        try c.center(rect(main.x, ui.cy(main) - 44, main.width, 27), translate(.no_build_projects_found), 13, colors.sub);
         try c.textButton(rect(mid - 144, ui.cy(main), 140, 28), p.action(.attach), .{ .label = "添加构建入口", .icon = .folder_open });
         try c.textButton(rect(mid + 4, ui.cy(main), 140, 28), p.action(.new_command), .{ .label = "新建自定义命令", .icon = .plus });
         return;

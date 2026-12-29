@@ -1,5 +1,6 @@
 //! The empty editor keeps the dock's position and shares its hit area.
 //! Only the project action intercepts clicks on the empty page.
+const translate = @import("../../strings.zig").tr;
 const ui = @import("../interface.zig");
 const Keymap = @import("../commands/keymap.zig");
 const rect = ui.rect;
@@ -9,7 +10,7 @@ const row_height = 31;
 
 pub fn paint(c: ui.Canvas, b: ui.Rect, keys: *const Keymap) !void {
     _ = try c.hit(b, .start_page, "");
-    const heading = c.tr("双击新建文件");
+    const heading = translate(.double_click_to_create_a_file);
     const full = b.width >= 240 and b.height >= 174;
     const size: f32 = if (full) 15 else 13;
     const caption: f32 = if (b.height >= 32 and c.font(.ui, size).width(heading) + 12 <= b.width) 32 else 0;
@@ -44,9 +45,9 @@ fn shortcuts(c: ui.Canvas, keys: *const Keymap) ![3]Hint {
     const new_buf = try c.scratch.create(Keymap.Chord.Buffer);
     const open_buf = try c.scratch.create(Keymap.Chord.Buffer);
     return .{
-        .{ .label = c.tr("新建文件"), .shortcut = keys.get(.new_file).caption(new_buf) },
-        .{ .label = c.tr("打开文件"), .shortcut = keys.get(.open).caption(open_buf) },
-        .{ .label = c.tr("全局搜索"), .shortcut = "Shift + Shift" },
+        .{ .label = translate(.new_file), .shortcut = keys.get(.new_file).caption(new_buf) },
+        .{ .label = translate(.open_file), .shortcut = keys.get(.open).caption(open_buf) },
+        .{ .label = translate(.search_everywhere), .shortcut = "Shift + Shift" },
     };
 }
 
@@ -90,7 +91,7 @@ test "start page follows active bindings and collapses shortcut rows in a small 
             const value = cmd.paint.text.value;
             if (std.mem.eql(u8, value, "J")) custom = true;
             if (std.mem.eql(u8, value, "Shift")) shifts += 1;
-            try t.expect(!std.mem.eql(u8, value, "Ctrl") and !std.mem.eql(u8, value, c.tr("打开文件")));
+            try t.expect(!std.mem.eql(u8, value, "Ctrl") and !std.mem.eql(u8, value, translate(.open_file)));
         }
         try t.expectEqual(i == 0, custom);
         try t.expectEqual(@as(usize, if (i == 0) 2 else 0), shifts);

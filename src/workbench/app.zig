@@ -17,6 +17,7 @@ const Graph = @import("visualization/panel.zig");
 const Documents = @import("files/document_actions.zig");
 const EditorOptions = @import("../editor/options.zig");
 const WorkspaceActions = @import("files/workspace_actions.zig");
+const Bookmarks = @import("../editor/bookmarks.zig");
 const Terminal = @import("terminal_actions.zig");
 const RemoteActions = @import("remote/actions.zig");
 const RemoteEvents = @import("remote/events.zig");
@@ -93,7 +94,7 @@ last_title: ?usize = null,
 last_dirty: bool = false,
 
 pub fn run(process: std.process.Init, window: *Window, gpu: *const Vulkan.Context) !void {
-    ui.i18n.setCatalog(&messages);
+    ui.i18n.setCatalog(messages);
     const a = process.gpa;
 
     var storage = try Storage.init(process);
@@ -223,7 +224,7 @@ pub fn dialogs(self: *Self) Desktop.Dialogs {
 }
 
 fn toastOptions(self: *Self) Desktop.Toasts.Options {
-    self.toasts.window_title = ui.i18n.wide(messages.message("Zide 通知"));
+    self.toasts.window_title = ui.i18n.wide(messages.message(.zide_notifications));
     return .{
         .put_text = self.put_text,
         .theme = self.theme,
@@ -304,7 +305,10 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
     self.bind(s);
     const now = self.time();
     switch (event) {
-        .redraw => |size| try Paint.redraw(self, size.width, size.height, now),
+        .redraw => |size| {
+            window.ime.setTarget(window.hwnd, Input.imeTarget(self));
+            try Paint.redraw(self, size.width, size.height, now);
+        },
         .resized => |size| {
             self.layer.language.dismissHover(s.group);
             s.visible = size.width != 0 and size.height != 0;
@@ -366,6 +370,7 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
             self.desk.invalidate();
         },
         else => {
+            if (event == .mouse_button and event.mouse_button.pressed) window.ime.cancel(window.hwnd);
             Input.handle(self, event) catch |err| self.report(err);
             if (event == .mouse_move and s.controls.pressed == null or event == .pointer_left) {
                 s.live_until = now + 0.23;
@@ -450,6 +455,11 @@ fn tick(self: *Self, now: f32) !void {
         Language.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
         layer.formatting.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
         RemoteEvents.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
+        if (layer.ws.bookmarks.issue) |err| {
+            self.layerError(layer, err);
+            layer.ws.bookmarks.issue = null;
+        }
+        layer.session.saveBookmarks(&layer.ws, api.GetTickCount64()) catch |err| self.layerError(layer, err);
         const visible = layer == self.layer and !self.deck.open and layer.frame.dock.isActive(.cache);
         const roots = if (layer.ws.remote() == null) layer.ws.folders.paths else &.{};
         if (layer.cache.usage.update(self.allocator, self.process.io, self.layers.storage, roots, visible)) {
@@ -545,7 +555,6 @@ pub fn changedTab(self: *Self) void {
     self.last_title = null;
     self.overlay.close();
     self.layer.inspector.symbol_first = 0;
-    self.layer.inspector.mark_first = 0;
     self.layer.inspector.details_first = 0;
     self.controls.keyboard = null;
     self.clearFilters();
@@ -674,6 +683,17 @@ fn closeGroup(self: *Self, id: Dock.Id) !void {
     const snapshot = m.nodes[id].kind.tabs;
     try self.closeItems(snapshot.slice(), id);
 }
+fn closeUnpinned(self: *Self) !void {
+    var items: [Panels.max_documents]Item = undefined;
+    var count: usize = 0;
+    for (self.layer.ws.tabs.items, 0..) |*tab, i| {
+        if (tab.pinned or tab.start_page) continue;
+        items[count] = .doc(i);
+        count += 1;
+    }
+    if (count != 0) try self.closeItems(items[0..count], null);
+}
+
 fn closeItems(self: *Self, items: []const Item, group: ?Dock.Id) !void {
     const ws = &self.layer.ws;
     const m = &self.layer.frame.dock;
@@ -750,18 +770,20 @@ pub fn dockMenu(self: *Self, id: Dock.Id, p: ui.Point) void {
     const n = &self.layer.frame.dock.nodes[id];
     const item = n.kind.tabs.current;
     if (item.document() == null) self.overlay.pin_target = item;
-    const kind: Toolbar.DockKind = if (item.document()) |index| blk: {
-        const doc = &self.layer.ws.tabs.items[index];
-        break :blk if (doc.start_page or doc.untitled) .draft else .document;
-    } else .tool;
-    Toolbar.dockMenu(&self.overlay.toolbar, n.floating != null, kind);
+    const tab = if (item.document()) |index| &self.layer.ws.tabs.items[index] else null;
+    const kind: Toolbar.DockKind = if (tab) |d|
+        if (d.start_page) .start_page else if (d.untitled) .draft else .document
+    else
+        .tool;
+    Toolbar.dockMenu(&self.overlay.toolbar, n.floating != null, kind, if (tab) |d| d.pinned else false);
 }
 pub fn browserMenu(self: *Self, action: ui.Action, p: ui.Point) !void {
     const ws = &self.layer.ws;
     const path = Browser.contextPath(ws, action) orelse return;
     self.openOverlay(.dock, p);
     try self.overlay.browser_path.appendSlice(self.allocator, path);
-    Toolbar.browserMenu(&self.overlay.toolbar);
+    const file = if (ws.findEntry(path)) |i| !ws.entries()[i].folder else false;
+    Toolbar.browserMenu(&self.overlay.toolbar, file);
 }
 pub fn statusMenu(self: *Self, item: Item, p: ui.Point) void {
     self.openOverlay(.dock, p);
@@ -840,6 +862,11 @@ fn navigateGraph(self: *Self, hit: Graph.Hit) !void {
 }
 fn copyText(self: *Self, message: []const u8) !void {
     try self.put_text(self.window, self.allocator, message);
+}
+
+fn toggleBookmark(self: *Self, row: usize) !void {
+    try self.layer.ws.doc().toggleMark(row);
+    try self.layer.session.saveBookmarks(&self.layer.ws, null);
 }
 
 pub fn act(self: *Self, action: Action) anyerror!void {
@@ -1005,22 +1032,33 @@ pub fn act(self: *Self, action: Action) anyerror!void {
             self.selectItem(.doc(ws.active));
         },
         .mark => |i| {
-            if (i >= doc.bookmarks.items.len) return;
-            try self.layer.jumpTo(doc.startOf(doc.bookmarks.items[i]));
-            self.selectItem(.doc(ws.active));
+            const mark = Bookmarks.target(ws, i) orelse return;
+            if (mark.tab) |index| {
+                const from = JumpPoint.capture(doc);
+                self.selectItem(.doc(index));
+                ws.doc().jump(ws.doc().startOf(mark.row));
+                try self.layer.rememberJump(from);
+            } else {
+                try self.openFileAt(mark.path, .{ .match = .{ .row = mark.row, .col = 0 } });
+            }
+        },
+        .remove_mark => |i| {
+            try Bookmarks.remove(ws, i);
+            try self.layer.session.saveBookmarks(ws, null);
         },
         .diagnostic => |i| {
             if (doc.index.revision != doc.revision or i >= doc.index.issues.items.len) return;
             try self.copyText(doc.index.issueMessage(i));
         },
         .copy_issue => |i| {
-            const item = self.layer.problems.model.at(i) orelse return;
+            const item = self.layer.problems.model.at(doc, i) orelse return;
             try self.copyText(item.message);
         },
         .refresh_problems => {
-            self.layer.problems.model.refresh = true;
-            self.layer.problems.model.incomplete = false;
-            self.layer.language.manager.refreshProject();
+            if (!doc.isText() or doc.start_page) return;
+            doc.index.revision = null;
+            try ws.update();
+            try self.layer.language.manager.refreshDiagnostics(ws, null);
         },
         .problems_scroll => {},
         .output_scroll => {},
@@ -1039,11 +1077,10 @@ pub fn act(self: *Self, action: Action) anyerror!void {
         },
         .issue, .jump_output => |i| {
             const item = if (action == .issue)
-                self.layer.problems.model.at(i) orelse return
+                self.layer.problems.model.at(doc, i) orelse return
             else
                 self.layer.output.current().diagnostics.at(ws, i) orelse return;
             switch (item.unit) {
-                .utf16 => try self.openFileAt(item.path, .{ .definition = .{ .line = item.row, .character = item.col } }),
                 .byte => try self.openFileAt(item.path, .{ .match = .{ .row = item.row, .col = item.col } }),
                 .visual => {
                     const from = JumpPoint.capture(doc);
@@ -1058,7 +1095,7 @@ pub fn act(self: *Self, action: Action) anyerror!void {
                 },
             }
         },
-        .gutter => |i| try doc.toggleMark(i),
+        .gutter => |i| try self.toggleBookmark(i),
         .related => |i| try Language.related(self, i),
         .run_entry => |i| try Builds.runEntry(self, i),
         .fold => |i| try doc.fold(i, .toggle),
@@ -1307,6 +1344,14 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
         .more => self.menu(.more, cmd),
         .tabs_menu => self.openOverlay(.tabs, ui.none),
         .close_group => return self.closeGroup(overlay.target),
+        .pin_tab => {
+            const group = overlay.target;
+            if (group >= Dock.max_nodes or m.nodes[group].kind != .tabs) return;
+            const index = m.nodes[group].kind.tabs.current.document() orelse return;
+            const tab = &ws.tabs.items[index];
+            if (!tab.start_page) tab.pinned = !tab.pinned;
+        },
+        .close_unpinned => return self.closeUnpinned(),
         .layout_graph, .layout_studio, .layout_code, .layout_reset, .layout_save, .layout_load, .float_tab, .dock_tab, .pin_window, .split_right, .split_down, .group_zoom, .tabs_top, .tabs_left, .tabs_right => return self.arrangeCommand(cmd),
         .commands => self.openOverlay(.commands, ui.none),
         .quick_open => self.openOverlay(.quick, ui.none),
@@ -1432,9 +1477,12 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
         .copy_browser_path => {
             if (overlay.browser_path.items.len != 0) try self.copyText(overlay.browser_path.items);
         },
+        .delete_browser_file => {
+            if (overlay.browser_path.items.len != 0) try WorkspaceActions.deleteFile(self, overlay.browser_path.items);
+        },
         .toggle_details => self.layer.inspector.details_open = !self.layer.inspector.details_open,
         .expand_outline => self.layer.inspector.expanded = !self.layer.inspector.expanded,
-        .toggle_bookmark => try doc.toggleMark(doc.rowAt(doc.caret.pos)),
+        .toggle_bookmark => try self.toggleBookmark(doc.rowAt(doc.caret.pos)),
         .fold_block, .unfold_block, .fold_all, .unfold_all => try doc.fold(doc.rowAt(doc.caret.pos), switch (cmd) {
             .fold_block => .collapse,
             .unfold_block => .expand,

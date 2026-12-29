@@ -55,11 +55,11 @@ zig build run -- .\src\main.zig
 
 在「设置 → 文本编辑器」中可以分别设置「内联显示推断类型」和「内联显示形参名」。两项和按窗口宽度自动折行默认开启，已有配置保持原值。默认明暗配色参考 Rider，可在「代码配色」中单独修改每类代码的颜色、粗体和斜体。悬停提示沿用代码样式，背景边缘渐隐。
 
-「问题」面板按错误信息、文件名和行列号分列。单击正文可打开文件并定位，单击复制图标或代码下划线可静默复制完整诊断。将鼠标停在下划线上可查看多行信息。
+「问题」面板只检查当前文件，切换标签时同步更新。单击错误信息可跳到对应行，单击复制图标或代码下划线可静默复制完整诊断。将鼠标停在下划线上可查看多行信息。
 
-打开面板后，Zide 从本地工作区索引发现各个根目录中的语言，后台检查未打开的文件。语言服务支持工作区诊断时优先获取整批结果，否则依次请求单文件诊断。逐文件读取限 2 MiB，语言服务不可用或文件无法读取时会标记部分结果。刷新按钮可重新检查。
+面板复用编辑器的语法检查和语言服务结果。刷新按钮只重新检查当前编辑缓冲区，包含尚未保存的修改。需要查看其他文件的编译错误时，打开「输出」面板的「构建」页。
 
-同一工作层、同一根目录内的文件共用对应的语言服务。关闭最后一个标签页后，编辑用的服务会保留。仅为「问题」面板启动的服务最多同时两个，检查完成或离开面板约 1.5 秒后释放。打开相应文件会将临时服务转为编辑用的服务。
+同一工作层、同一根目录内的文件共用对应的语言服务。关闭最后一个标签页后，编辑用的服务会保留。打开「问题」面板不会额外启动其他语言服务。
 
 右键单击文件、目录或已保存的文档标签，选择「复制路径」。在「输出」面板使用「复制全部输出」或 `Ctrl+C`，一次复制当前频道保留的全部内容。复制成功时不弹出提示。
 
@@ -324,7 +324,7 @@ zig build run -- .\src\main.zig
 ### 再找调用方
 
 - [app.zig](../src/workbench/app.zig) 协调工作台生命周期和命令，[input.zig](../src/workbench/input.zig) 分发输入，[paint.zig](../src/workbench/paint.zig) 绘制主窗口、浮动窗口和工作层预览，[error_notice.zig](../src/workbench/error_notice.zig) 将错误转换为通知。
-- [UI 多语言接口](../ui/src/i18n.zig) 管理应用语言、共享词条和格式化。编辑器专用词条在 [src/strings.zig](../src/strings.zig)。
+- [UI 多语言接口](../ui/src/i18n.zig) 管理应用语言、共享词条和格式化。编辑器的[中文](../src/locales/zh_CN.zig)和[英文](../src/locales/en_US.zig)词条独立维护。[src/strings.zig](../src/strings.zig) 导出编译期生成的 `TextId` 和 `tr`，同名字段按 ID 对齐。
 - [独立 UI 库](../ui/README.md) 提供表单、图表、搜索框、拟物按钮与键帽、快捷键绑定、工具栏菜单、设置面板、状态栏、图节点、文件浏览器、性能监控、弹窗、通知和终端。进入 `ui` 后运行 `zig build gallery` 查看[组件示例](../ui/examples/gallery)。[browser.zig](../src/workbench/files/browser.zig) 连接编辑器工作区、命令和文件预览。
 - [file_index.zig](../src/editor/file_index.zig) 管理目录扫描、路径查询和展开状态。通过 `ws.entries()` 借用只读文件列表，刷新成功后需重新获取。用 `ws.findEntry(path)` 查找条目，用 `ws.files.setExpanded(id, expanded)` 更新展开状态。
 - [storage](../src/storage) 负责目录选择、构建环境和后台统计。[cache_panel.zig](../src/workbench/preferences/cache_panel.zig) 绘制缓存面板，[notifications.zig](../ui/src/components/notifications.zig) 保存并绘制本次运行的消息。

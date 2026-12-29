@@ -187,6 +187,13 @@ test "older preferences default to matte independent of colour and selected styl
     const minimal = try std.json.parseFromSlice(Preferences, t.allocator, "{\"theme\":\"light\"}", .{});
     defer minimal.deinit();
     try t.expectEqualDeep(Preferences{ .theme = .light }, minimal.value);
+    const retired = try std.json.parseFromSlice(Preferences, t.allocator,
+        \\{"theme":"light","render_style":"ice","font_size":18}
+    , .{});
+    defer retired.deinit();
+    try t.expectEqual(.light, retired.value.theme);
+    try t.expectEqual(.matte, retired.value.render_style);
+    try t.expectEqual(18, retired.value.font_size);
     const original = try std.json.parseFromSlice(Preferences, t.allocator, legacy, .{});
     defer original.deinit();
     try t.expectEqual(.dark, original.value.theme);

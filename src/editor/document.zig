@@ -1,3 +1,4 @@
+const translate = @import("../strings.zig").tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const columns = UI.columns;
@@ -67,6 +68,8 @@ starts: std.ArrayList(usize) = .empty,
 caret: Caret = .{},
 desired_col: ?usize = null,
 bookmarks: std.ArrayList(usize) = .empty,
+bookmarks_changed: bool = false,
+pinned: bool = false,
 history: std.ArrayList(Change) = .empty,
 history_pos: usize = 0,
 history_bytes: usize = 0,
@@ -218,7 +221,7 @@ pub fn dirty(self: *const Doc) bool {
     return self.revision != self.saved_revision;
 }
 pub fn name(self: *const Doc) []const u8 {
-    if (self.start_page) return @import("zide_ui").i18n.text("开始页");
+    if (self.start_page) return translate(.start);
     return std.fs.path.basename(self.path);
 }
 pub fn text(self: *const Doc) [:0]const u8 {
@@ -642,7 +645,8 @@ fn shift(value: usize, delta: isize, limit: usize) usize {
 fn perform(self: *Doc, change: Change, direction: enum { forward, backward }) !void {
     const forward = direction == .forward;
     const start = change.start;
-    const len = if (forward) change.removed.len else change.inserted.len;
+    const removed = if (forward) change.removed else change.inserted;
+    const len = removed.len;
     const inserted = if (forward) change.inserted else change.removed;
     const total = self.content.items.len - len + inserted.len;
     if (total > max_bytes) return error.FileTooLarge;
@@ -652,7 +656,8 @@ fn perform(self: *Doc, change: Change, direction: enum { forward, backward }) !v
         .removed = self.rowAt(start + len) - row,
         .added = std.mem.countScalar(u8, inserted, '\n'),
     };
-    const at_boundary = start + len == self.startOf(row + lines.removed) and
+    const old_end = start + len - self.startOf(row + lines.removed);
+    const at_boundary = old_end == 0 and
         (if (inserted.len == 0) start == self.startOf(row) else inserted[inserted.len - 1] == '\n');
     try self.starts.ensureTotalCapacity(self.allocator, self.lineCount() - lines.removed + lines.added);
     try self.content.ensureTotalCapacity(self.allocator, total + 1);
@@ -661,11 +666,24 @@ fn perform(self: *Doc, change: Change, direction: enum { forward, backward }) !v
     self.updateLineStarts(lines, .{ .start = start, .end = start + len }, inserted);
     self.updateBookmarks(lines, start);
     self.index.folds.edited(row, lines.removed, lines.added, at_boundary);
+    // An edit and undo can share a frame. The old revision is restored,
+    // but edited() has already discarded overlapping fold ranges.
+    self.index.revision = null;
     self.caret = if (forward) change.after else change.before;
     self.index.folds.reveal(self.rowAt(self.caret.pos));
     if (self.caret.selected()) self.index.folds.reveal(self.rowAt(self.caret.anchor));
     self.desired_col = null;
+    const previous_revision = self.revision;
     self.revision = if (forward) change.id else change.prior;
+    self.inlay_hints.edited(self, previous_revision, .{
+        .row = row,
+        .start = start - self.startOf(row),
+        .removed = removed,
+        .old_row = row + lines.removed,
+        .old_end = old_end,
+        .new_row = row + lines.added,
+        .new_end = start + inserted.len - self.startOf(row + lines.added),
+    });
     self.center_on_jump = false;
     self.reveal = true;
 }
@@ -677,6 +695,7 @@ fn updateBookmarks(self: *Doc, lines: LineEdit, start: usize) void {
         var n: usize = 0;
         for (self.bookmarks.items) |mark| {
             const dest = if (mark < row or (mark == row and start != self.startOf(row))) mark else @max(row, shift(mark, delta, self.lineCount() - 1));
+            if (dest != mark) self.bookmarks_changed = true;
             if (n == 0 or self.bookmarks.items[n - 1] != dest) {
                 self.bookmarks.items[n] = dest;
                 n += 1;
@@ -749,6 +768,7 @@ pub fn toggleMark(self: *Doc, row: usize) !void {
     if (i < self.bookmarks.items.len and self.bookmarks.items[i] == row) {
         _ = self.bookmarks.orderedRemove(i);
     } else try self.bookmarks.insert(self.allocator, i, row);
+    self.bookmarks_changed = true;
 }
 
 pub fn find(self: *Doc, needle: []const u8, reverse: bool, include: bool) bool {
@@ -835,6 +855,7 @@ pub fn adoptMerged(self: *Doc, bytes: []const u8) !void {
 /// remote write was in flight remain dirty, including undo and redo.
 pub fn commitSave(self: *Doc, new_path: []const u8, bytes: []u8, revision: u64) void {
     if (self.untitled or !std.mem.eql(u8, self.path, new_path)) {
+        if (self.bookmarks.items.len != 0) self.bookmarks_changed = true;
         self.index.revision = null;
         self.inlay_hints.clear();
     }
@@ -881,6 +902,21 @@ test "duplicate a wrapped physical line, last line and whole selections without 
     try empty.duplicateLine();
     try t.expectEqualStrings("\n", empty.text());
     try t.expectEqual(1, empty.caret.pos);
+}
+
+test "undo before repaint restores folds around an inline text replacement" {
+    const t = std.testing;
+    var doc = try Doc.init(t.allocator, "ime.zig", "fn run() void {\n    const a = 1;\n    _ = a;\n}\n");
+    defer doc.deinit();
+    try doc.index.update(&doc);
+    try t.expect(doc.index.folds.at(0) != null);
+    const pos = doc.at(1, 10);
+    doc.select(pos, pos + 1);
+    try doc.insert("中文");
+    try doc.undo(false);
+    try doc.index.update(&doc);
+    try t.expect(doc.index.folds.at(0) != null);
+    try t.expectEqualStrings("a", doc.selection());
 }
 
 test "editing, undo and redo operate on Unicode boundaries" {

@@ -41,7 +41,7 @@ const Gallery = struct {
         return host;
     }
 
-    pub fn notifyCaption(self: *Gallery, failed: bool, comptime caption: []const u8) void {
+    pub fn notifyCaption(self: *Gallery, failed: bool, comptime caption: messages.TextId) void {
         const message = self.tools.history.pushLocalized(failed, messages.message(caption), .{});
         self.toasts.pushMessage(message);
         self.desk.main.request();
@@ -79,7 +79,7 @@ const Gallery = struct {
             .render_style => |style| self.render_style = style,
             .language => |next| {
                 UI.i18n.setLanguage(next);
-                _ = Win.api.SetWindowTextW(self.desk.main.window.hwnd, UI.i18n.wide(messages.message("Zide UI  ·  组件示例")).ptr);
+                _ = Win.api.SetWindowTextW(self.desk.main.window.hwnd, UI.i18n.wide(messages.message(.zide_ui_component_gallery)).ptr);
                 self.toasts.invalidate();
                 self.desk.invalidate();
             },
@@ -132,7 +132,7 @@ const Gallery = struct {
         try @import("view.zig").paint(self, c, dt);
         const ui_ns: u64 = @intCast(before.durationTo(clock.now(self.desk.io)).toNanoseconds());
         const serial = s.renderer.stats.frames;
-        if (try s.renderer.draw(width, height, s.scale, now, c.tone(0x101116, 0xf5f7fb), s.list.commands.items)) return s.request();
+        if (try s.present(width, height, now, c.tone(0x101116, 0xf5f7fb))) return s.request();
         if (s.renderer.stats.frames == serial) return;
         const end: u64 = @intCast(self.start.durationTo(clock.now(self.desk.io)).toNanoseconds());
         self.tools.monitor.present(end, ui_ns, s.renderer, s.list.commands.items.len, width, height);
@@ -184,8 +184,8 @@ const Gallery = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    UI.i18n.setCatalog(&messages);
-    var window = try Win.Window.init(UI.i18n.wide(messages.message("Zide UI  ·  组件示例")), 1172, 782);
+    UI.i18n.setCatalog(messages);
+    var window = try Win.Window.init(UI.i18n.wide(messages.message(.zide_ui_component_gallery)), 1172, 782);
     defer window.deinit();
     var gpu = try Vulkan.Context.init("UI component gallery", window.instance, window.hwnd);
     defer gpu.deinit();

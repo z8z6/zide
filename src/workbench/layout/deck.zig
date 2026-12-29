@@ -1,5 +1,6 @@
 //! The overview and the transition use the same projected layer geometry.
 //! Depth order is also the picking order. Back layers stay editable in memory.
+const translate = @import("../../strings.zig").tr;
 const messages = @import("../../strings.zig").catalog;
 const std = @import("std");
 const ui = @import("../interface.zig");
@@ -191,7 +192,7 @@ pub fn paint(self: *Deck, canvas: Canvas, layers: *const Layers, active: *Layer,
     try self.camera(c, area, layers, active, screen, dt);
     if (!small) try self.panel(c, rect(b.x, b.y, sidebar, b.height), layers, active);
     const top = rect(stage.x + 16, stage.y + 5, stage.width - 32, header - 10);
-    const status = try c.formatText(messages.message("工作层  {d}  /  {d}"), .{ self.selection + 1, layers.len });
+    const status = try c.formatText(messages.message(.layer), .{ self.selection + 1, layers.len });
     try c.icon(rect(top.x, top.y, 22, top.height), .layers, 17, layers.list[self.selection].tint(c.list.theme));
     try c.strong(rect(top.x + 29, top.y, 145, top.height), status, 13.2, colors.ink);
     const end = right(top);
@@ -205,12 +206,12 @@ pub fn paint(self: *Deck, canvas: Canvas, layers: *const Layers, active: *Layer,
             const first = i == 0;
             const cell = rect(strip.x + 2 + f(i) * (strip.width - 4) * 0.5, strip.y + 2, (strip.width - 4) * 0.5, 26);
             const active_view = first == side;
-            const tip = if (first) c.tr("侧视图    空格切换") else c.tr("平铺全部工作层    空格切换");
+            const tip = if (first) translate(.side_view_space_to_switch) else translate(.tile_all_layers_space_to_switch);
             const fan = try c.hit(cell, if (active_view) .block else .cmd(.rotate_layers), tip);
             if (active_view or fan > 0) try c.fill(cell, if (active_view) colors.selected else ui.alpha(colors.ink, fan * 0.08), 4);
             const tone = if (active_view) colors.ink else colors.muted;
             try c.icon(rect(cell.x + 1, cell.y, 29, 26), if (first) .cube else .grid, 15, tone);
-            if (full) try c.label(rect(cell.x + 32, cell.y, 41, 26), if (first) c.tr("侧视") else c.tr("平铺"), 12.5, tone);
+            if (full) try c.label(rect(cell.x + 32, cell.y, 41, 26), if (first) translate(.side) else translate(.tile), 12.5, tone);
         }
     }
 }
@@ -218,7 +219,7 @@ fn panel(self: *Deck, c: Canvas, r: Rect, layers: *const Layers, active: *Layer)
     const colors = c.colors();
     try c.fill(r, c.tone(0x171719, 0xf2f5fa), 0);
     try c.vline(right(r) - 1, r.y, r.height, colors.line);
-    try c.strong(rect(r.x + 19, r.y + 13, r.width - 40, 33), c.tr("项目工作层"), 17.4, colors.ink);
+    try c.strong(rect(r.x + 19, r.y + 13, r.width - 40, 33), translate(.project_layers), 17.4, colors.ink);
     const list_y = r.y + 60;
     const limit = @max(1, ui.index((r.height - 71) / 59));
     if (self.selection < self.first) self.first = self.selection;
@@ -239,7 +240,7 @@ fn panel(self: *Deck, c: Canvas, r: Rect, layers: *const Layers, active: *Layer)
         const x = row.x + 49;
         try c.strong(rect(x, row.y + 6, row.width - 82, 21), layer.name(), 13.6, if (focus) colors.ink else colors.sub);
         const unsaved = layer.dirtyCount();
-        const desc = if (unsaved > 0) try c.formatText(messages.message("{d} 个未保存文件"), .{unsaved}) else if (layer.output.build.future != null) c.tr("正在构建…") else layer.ws.doc().name();
+        const desc = if (unsaved > 0) try c.formatText(messages.message(.unsaved_files), .{unsaved}) else if (layer.output.build.future != null) translate(.building) else layer.ws.doc().name();
         try c.label(rect(x, row.y + 26, row.width - 64, 21), desc, 11.7, if (unsaved > 0) colors.gold else colors.muted);
         if (layer == active) try c.icon(rect(right(row) - 27, row.y + 5, 19, 22), .check, 14, layer.tint(c.list.theme));
     }

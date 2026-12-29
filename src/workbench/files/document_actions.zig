@@ -37,7 +37,6 @@ fn finishLocal(app: *App, layer: *Layer, doc: *Doc, wait: bool) void {
     if (!(doc.autosave.finish(doc, wait) catch |err| return failed(app, doc, err))) return;
     layer.builds.saved(doc.name());
     layer.output.build.diagnostics.invalidate(&layer.ws, doc.path);
-    layer.problems.model.saved(&layer.ws, doc) catch |err| app.backgroundError(layer, err);
     app.last_title = null;
     layer.preview_theme = null;
     app.desk.invalidate();
@@ -125,7 +124,7 @@ pub fn confirmClose(app: *App, layer: *Layer, i: usize) !bool {
     if (layer.ws.remote()) |r| if (r.saving(doc.uid)) return error.RemoteSavePending;
     if (doc.autosave.job != null) finishLocal(app, layer, doc, true);
     if (!doc.dirty()) return true;
-    const name = try i18n.format(app.allocator, messages.message("{s} · {s}  /  第 {d} 层"), .{ layer.name(), doc.name(), app.layers.index(layer) + 1 });
+    const name = try i18n.format(app.allocator, messages.message(.layer_summary), .{ layer.name(), doc.name(), app.layers.index(layer) + 1 });
     defer app.allocator.free(name);
     return switch (try Confirm.close(app, name)) {
         .cancel => false,
@@ -180,7 +179,6 @@ fn saveDocument(app: *App, layer: *Layer, i: usize, save_as: bool, announce: boo
     if (layer.ws.remote() == null) {
         layer.builds.saved(doc.name());
         layer.output.build.diagnostics.invalidate(&layer.ws, doc.path);
-        try layer.problems.model.saved(&layer.ws, doc);
     }
     if (announce) {
         app.tell(false, "已保存   {s}", .{doc.name()});

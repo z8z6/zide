@@ -30,12 +30,56 @@ fn editing(app: *App) bool {
     return !Terminal.hasFocus(app) and !app.gitFocused() and !app.searchFocused() and app.preferenceFocus() == null and !app.layer.browser.focused and !app.layer.inspector.filtering and app.owns(it) and app.layer.frame.dock.isActive(it);
 }
 
+pub fn imeTarget(app: *App) ?Win.Window.TextTarget {
+    if (!app.surface.focused or app.controls.keyboard != null or app.deck.open or app.deck.pending != null) return null;
+    if (app.overlay.mode != .none and app.overlay.mode != .completion and app.overlay.mode != .language_info) return null;
+    if (app.launchFocused() != null or app.buildFocused() != null or !editing(app)) return null;
+    const doc = app.layer.ws.doc();
+    if (!doc.isText()) return null;
+    return .{
+        .context = @intFromPtr(app.layer),
+        .document = doc.uid,
+        .revision = doc.revision,
+        .caret = doc.caret.pos,
+        .anchor = doc.caret.anchor,
+    };
+}
+
+fn insertText(app: *App, text: []const u8) !void {
+    const doc = app.layer.ws.doc();
+    const revision = doc.revision;
+    const offset = doc.caret.pos;
+    try doc.insert(text);
+    if (app.layer.ws.remote() == null) app.layer.language.typed(doc, revision, offset, api.GetTickCount64());
+}
+
 pub fn handle(app: *App, event: Win.Event) !void {
     const ctl = app.controls;
     if (app.deck.pending != null and event != .capture_lost) return;
 
     const language = &app.layer.language;
     switch (event) {
+        .ime_begin => {
+            const ime = &app.window.ime;
+            ime.setTarget(app.window.hwnd, imeTarget(app));
+            if (!ime.begin()) return;
+            app.shift_tap.cancel();
+            app.suppress_space = false;
+            language.cancel();
+            if (app.overlay.mode == .completion or app.overlay.mode == .language_info) app.overlay.close();
+            app.layer.view.last_move = app.time();
+            return;
+        },
+        .ime_commit => |text| {
+            const ime = &app.window.ime;
+            if (!ime.active or ime.target == null or !std.meta.eql(ime.target, imeTarget(app))) return;
+            if (text.len != 0) try insertText(app, text);
+            // Some IMEs start another clause in the same message.
+            ime.target = imeTarget(app);
+            app.layer.view.last_move = app.time();
+            app.layer.view.caret.valid = false;
+            return;
+        },
         .mouse_move => |mouse| {
             if (ctl.pressed == null and !mouse.buttons.left) language.hover.arm(app.surface.group, linkModifier(mouse.modifiers));
         },
@@ -104,7 +148,7 @@ pub fn handle(app: *App, event: Win.Event) !void {
                     app.recorded_key = k.virtual_key;
                     try settings.commitShortcut(app, candidate);
                 } else if (k.action == .press and settings.recorder.issue == .unsupported) {
-                    app.tellText(true, ui.i18n.shared.message("不支持此按键"));
+                    app.tellText(true, ui.i18n.shared.message(.unsupported_key));
                 }
                 return;
             },
@@ -235,10 +279,7 @@ pub fn handle(app: *App, event: Win.Event) !void {
                             continue;
                         }
                         if (!doc.isText()) continue;
-                        const revision = doc.revision;
-                        const offset = doc.caret.pos;
-                        try doc.insert(text);
-                        if (app.layer.ws.remote() == null) app.layer.language.typed(doc, revision, offset, api.GetTickCount64());
+                        try insertText(app, text);
                     }
                 }
             }
@@ -281,7 +322,7 @@ pub fn handle(app: *App, event: Win.Event) !void {
                 if (!menu_item or btn.button != .left) app.layer.git.closeMenu();
             }
             switch (btn.button) {
-                .left => if (btn.pressed) try down(app, p, shift, linkModifier(btn.mouse.modifiers)) else try up(app, p, shift),
+                .left => if (btn.pressed) try down(app, p, shift, linkModifier(btn.mouse.modifiers)) else try up(app, p, shift, btn.mouse.modifiers.control),
                 .right => if (btn.pressed) {
                     if (app.overlay.mode != .none) {
                         app.overlay.close();
@@ -623,7 +664,7 @@ fn drag(app: *App, p: ui.Point, a: Action, shift: bool) void {
         else => {},
     }
 }
-fn up(app: *App, p: ui.Point, shift: bool) !void {
+fn up(app: *App, p: ui.Point, shift: bool, control: bool) !void {
     const ctl = app.controls;
     const link = app.link_press;
     app.link_press = null;
@@ -693,6 +734,11 @@ fn up(app: *App, p: ui.Point, shift: bool) !void {
         const model = &(app.layer.ws.doc().binary orelse return);
         const op = pressed.binary.scrub.click(model, p.x) orelse return;
         return app.act(.{ .binary = op });
+    }
+    if ((control or shift) and pressed == .browser and pressed.browser == .select) {
+        const layer = app.layer;
+        try layer.views.active().browser_selection.extend(app.allocator, &layer.browser, layer.ws.entries(), pressed.browser.select, shift);
+        return;
     }
     try app.act(pressed);
     if (pressed == .dock and app.click_count == 2) switch (pressed.dock) {

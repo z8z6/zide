@@ -1,5 +1,7 @@
 //! Saved launches use a source list and a scrollable form. On narrow docks
 //! the source list becomes a picker; footer actions stay reachable.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Panel = @import("launch.zig");
@@ -33,11 +35,11 @@ fn sources(p: *Panel, c: C, b: R, book: *const m.Catalog, compact: bool) !void {
     try c.fill(b, ui.mix(colors.surface, colors.bar, 0.36), 0);
     try c.vline(right(b) - 1, b.y, b.height, ui.alpha(colors.ink, 0.09));
     const top = rect(b.x + 7, b.y + 5, b.width - 14, 26);
-    try c.flatTool(rect(top.x, top.y, 26, 26), launch(.run, .add), .plus, c.tr("新建程序配置"), false);
+    try c.flatTool(rect(top.x, top.y, 26, 26), launch(.run, .add), .plus, translate(.new_application), false);
     if (p.original.len > 0 and b.width > 100)
-        try c.flatTool(rect(top.x + 28, top.y, 26, 26), p.action(.remove), if (p.confirm_remove) .warning else .minimize, c.tr(if (p.confirm_remove) "确认移除" else "移除"), p.confirm_remove);
-    if (p.editing and b.width > 124) try c.flatTool(rect(top.x + 56, top.y, 26, 26), p.action(.duplicate), .copy, c.tr("复制配置"), false);
-    if (compact) try c.flatTool(rect(right(top) - 25, top.y, 25, 26), p.action(.choose), .close, c.tr("关闭"), false);
+        try c.flatTool(rect(top.x + 28, top.y, 26, 26), p.action(.remove), if (p.confirm_remove) .warning else .minimize, translate(if (p.confirm_remove) .confirm else .remove), p.confirm_remove);
+    if (p.editing and b.width > 124) try c.flatTool(rect(top.x + 56, top.y, 26, 26), p.action(.duplicate), .copy, translate(.duplicate_configuration), false);
+    if (compact) try c.flatTool(rect(right(top) - 25, top.y, 25, 26), p.action(.choose), .close, sharedText(.close), false);
     try c.hline(b.x, b.y + 35, b.width, colors.line);
     const view = rect(b.x + 5, b.y + 40, b.width - 10, @max(0, b.height - 45));
     if (view.empty()) return;
@@ -56,8 +58,8 @@ fn sources(p: *Panel, c: C, b: R, book: *const m.Catalog, compact: bool) !void {
         const glyph: ui.Icon = if (tests) .flask else .application;
         const tint = c.list.theme.iconColor(glyph);
         try area.icon(rect(group.x + 4, y, 20, h), glyph, 16, tint);
-        try area.fittedTitle(rect(group.x + 29, y, width - 60, h), c.tr(if (tests) "测试" else "应用程序"), 12.6, .strong, colors.ink);
-        if (tests) try area.flatTool(rect(right(group) - 25, y + 2, 24, 24), launch(.tests, .add), .plus, c.tr("新建测试配置"), false) else try area.text(rect(right(group) - 29, y, 24, h), .{ .value = try c.format("{d}", .{profiles.items.len}), .right = true, .size = 11.2, .color = colors.muted });
+        try area.fittedTitle(rect(group.x + 29, y, width - 60, h), translate(if (tests) .tests else .applications), 12.6, .strong, colors.ink);
+        if (tests) try area.flatTool(rect(right(group) - 25, y + 2, 24, 24), launch(.tests, .add), .plus, translate(.new_test), false) else try area.text(rect(right(group) - 29, y, 24, h), .{ .value = try c.format("{d}", .{profiles.items.len}), .right = true, .size = 11.2, .color = colors.muted });
         y += h;
         const start = @min(profiles.items.len, ui.index(@max(0, view.y - y) / h));
         const end = @min(profiles.items.len, start + ui.index(view.height / h) + 2);
@@ -113,20 +115,20 @@ fn controls(p: *Panel, c: C, b: R, book: *const m.Catalog, active: bool, busy: b
     const x = b.x + margin;
     const w = b.width - 2 * margin - @as(f32, if (total > view.height) 11 else 0);
     const root = if (source) |ctx| ctx.root else book.base;
-    const linked_name = if (p.target.len != 0) p.target else if (p.kind == .tests) c.tr("全部测试") else c.tr("自定义命令");
-    const detail = if (source) |ctx| try c.format("{s}    {s}  ·  {s}", .{ linked_name, ctx.title, if (ctx.profile.len != 0) ctx.profile else c.tr(ctx.kind.label()) }) else if (p.linked()) c.tr("关联入口已失效，请重新选择") else c.tr("独立程序");
+    const linked_name = if (p.target.len != 0) p.target else if (p.kind == .tests) translate(.run_all) else translate(.custom_commands);
+    const detail = if (source) |ctx| try c.format("{s}    {s}  ·  {s}", .{ linked_name, ctx.title, if (ctx.profile.len != 0) ctx.profile else c.tr(ctx.kind.label()) }) else if (p.linked()) translate(.build_entry_missing_select_another_target) else translate(.standalone_program);
     const link = formRow(x, start + 13 + row, w, stacked);
-    try area.label(link.label, c.tr("目标"), 12, colors.sub);
+    try area.label(link.label, translate(.targets), 12, colors.sub);
     try selector(area, link.box, p.action(.pick_link), if (p.kind == .tests) .flask else .application, detail, if (p.linked() and source == null) colors.gold else c.list.theme.iconColor(.application));
     const note_y = start + 13 + row * 6;
-    try area.fittedTitle(rect(x + 1, note_y - 5, w, 19), c.tr("多项用分号分隔，配置保存在本地文件中"), 11.2, .ui, colors.muted);
+    try area.fittedTitle(rect(x + 1, note_y - 5, w, 19), translate(.separate_variables_with_semicolons_stored_in_a_local), 11.2, .ui, colors.muted);
     if (p.linked()) {
         const section = note_y + 30;
-        try area.strong(rect(x, section, 91, 22), c.tr("执行前"), 12.2, colors.ink);
+        try area.strong(rect(x, section, 91, 22), translate(.before_launch), 12.2, colors.ink);
         if (w > 95) try area.hline(x + 83, section + 11, w - 83, colors.line);
         try area.checkbox(rect(x, section + 26, 23, 23), p.action(.before_build), .{ .checked = p.before_build });
         try area.icon(rect(x + 26, section + 26, 21, 23), .hammer, 15, c.list.theme.iconColor(.hammer));
-        try area.fittedTitle(rect(x + 51, section + 26, w - 54, 23), c.tr("启动前构建"), 12.2, .ui, colors.ink);
+        try area.fittedTitle(rect(x + 51, section + 26, w - 54, 23), translate(.build_before_launch), 12.2, .ui, colors.ink);
     }
     for (labels, 0..) |label, i| {
         if (i == Panel.build and !p.linked()) continue;
@@ -145,8 +147,8 @@ fn controls(p: *Panel, c: C, b: R, book: *const m.Catalog, active: bool, busy: b
         const original = input.placeholder;
         defer input.placeholder = original;
         if (i == Panel.cwd) input.placeholder = root;
-        if (i == Panel.program and p.linked()) input.placeholder = c.tr("自动使用目标程序");
-        if (i == Panel.build) input.placeholder = c.tr("自动匹配构建目标");
+        if (i == Panel.program and p.linked()) input.placeholder = translate(.use_the_target_executable);
+        if (i == Panel.build) input.placeholder = translate(.detect_build_target);
         try input.paint(area, box, state);
         if (picker) {
             const op: Panel.Op = if (i == Panel.program) .browse_program else if (i == Panel.build) .pick_build else .browse_dir;
@@ -176,19 +178,19 @@ fn controls(p: *Panel, c: C, b: R, book: *const m.Catalog, active: bool, busy: b
     try tool(p, c, .debug, &end, y, 86, .debug, "调试", full);
     try tool(p, c, .save, &end, y, 86, .save, "应用", full);
     if (end - b.x > 35) try tool(p, c, .revert, &end, y, 78, .undo, "取消", full);
-    if (p.dirty() and end - b.x > 105) try c.label(rect(b.x + margin, y, 95, 27), c.tr("未保存"), 11.5, colors.gold);
+    if (p.dirty() and end - b.x > 105) try c.label(rect(b.x + margin, y, 95, 27), translate(.unsaved), 11.5, colors.gold);
 }
 
 pub fn paint(p: *Panel, canvas: C, b: R, layer: *Layer, active: bool) !void {
     if (b.width < 110 or b.height < 54) return;
     const c = canvas.clipped(b);
     const colors = c.colors();
-    if (layer.ws.remote() != null) return c.center(b, c.tr("构建入口仅支持本地工作区"), 12.6, colors.sub);
-    if (layer.ws.folders.paths.len == 0) return c.center(b, c.tr("请先打开工作区"), 12.6, colors.sub);
+    if (layer.ws.remote() != null) return c.center(b, translate(.build_projects_are_available_in_local_workspaces), 12.6, colors.sub);
+    if (layer.ws.folders.paths.len == 0) return c.center(b, translate(.open_a_workspace_first), 12.6, colors.sub);
     const retry = @import("build_paint.zig").retry;
     const book = layer.builds.book() orelse {
         if (layer.builds.problem != null) return retry(&layer.targets.browser, c, b);
-        return c.center(b, c.tr("正在扫描…"), 12.6, colors.sub);
+        return c.center(b, translate(.scanning), 12.6, colors.sub);
     };
     if (book.invalid_settings) return retry(&layer.targets.browser, c, b);
     if (c.interactive) try p.sync(layer);
@@ -206,7 +208,7 @@ pub fn paint(p: *Panel, canvas: C, b: R, layer: *Layer, active: bool) !void {
     if (!p.editing) {
         const y = ui.cy(main);
         try c.icon(rect(main.x, y - 70, main.width, 32), .application, 28, c.list.theme.iconColor(.application));
-        try c.center(rect(main.x, y - 29, main.width, 25), c.tr("运行与调试配置"), 13.4, colors.sub);
+        try c.center(rect(main.x, y - 29, main.width, 25), translate(.run_and_debug_configurations), 13.4, colors.sub);
         if (main.width >= 152) {
             try c.textButton(rect(ui.cx(main) - 68, y + 8, 136, 28), launch(.run, .add), .{ .icon = .plus, .label = "新建程序配置", .style = .primary });
             try c.textButton(rect(ui.cx(main) - 68, y + 45, 136, 28), launch(.tests, .add), .{ .icon = .flask, .label = "新建测试配置" });

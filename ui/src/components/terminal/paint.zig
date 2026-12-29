@@ -1,4 +1,5 @@
 //! Terminal drawing and hit regions. Actions are mapped by the host.
+const translate = @import("../../messages.zig").tr;
 const shared = @import("../../i18n.zig").shared;
 const std = @import("std");
 const Terminal = @import("root.zig");
@@ -32,23 +33,23 @@ pub fn paint(self: *Terminal, c: anytype, b: Rect, focused: bool, comptime map: 
     var end = right(head) - 5;
     if (b.width > 250) {
         end -= 26;
-        try c.tool(rect(end, b.y + 3, 24, 24), map(.close_active), .stop, c.tr("结束当前会话"), false);
+        try c.tool(rect(end, b.y + 3, 24, 24), map(.close_active), .stop, translate(.end_current_session), false);
     }
     end -= 26;
-    try c.tool(rect(end, b.y + 3, 24, 24), map(.split), .split_rows, if (set.partner == null) try c.formatText(shared.message("上下拆分{s}"), .{c.tr(self.split_shortcut)}) else c.tr("收起分屏，保留会话"), set.partner != null);
+    try c.tool(rect(end, b.y + 3, 24, 24), map(.split), .split_rows, if (set.partner == null) try c.formatText(shared.message(.split_vertically), .{c.tr(self.split_shortcut)}) else translate(.hide_split_and_keep_both_sessions), set.partner != null);
     end -= 44;
     const cmd = rect(end, b.y + 4, 40, 22);
-    const cmd_face = try c.buttonFace(cmd, map(.{ .open = .cmd }), c.tr("新建本地命令提示符"), .tool(c, false));
+    const cmd_face = try c.buttonFace(cmd, map(.{ .open = .cmd }), translate(.new_local_command_prompt), .tool(c, false));
     try c.center(cmd_face, "CMD", 10.9, colors.ink);
     end -= 26;
-    try c.tool(rect(end, b.y + 3, 24, 24), map(.{ .open = .powershell }), .plus, try c.formatText(shared.message("新建 {s}{s}"), .{ self.default_title, c.tr(self.open_shortcut) }), false);
+    try c.tool(rect(end, b.y + 3, 24, 24), map(.{ .open = .powershell }), .plus, try c.formatText(shared.message(.new_file_with_extension), .{ self.default_title, c.tr(self.open_shortcut) }), false);
     self.visible = 0;
     self.rail = .{};
     const region = rect(b.x, bottom(head), b.width, b.height - head.height);
     const cur = set.current() orelse {
         const button = ui.mid(region, @min(162, b.width - 8), 30);
-        const face = try c.buttonFace(button, map(.{ .open = .powershell }), c.tr("新建终端"), .{ .profile = .button, .travel = 1.6 });
-        try c.center(face, try c.formatText(shared.message("+   新建 {s}"), .{self.default_title}), 12.6, colors.ink);
+        const face = try c.buttonFace(button, map(.{ .open = .powershell }), translate(.new_terminal), .{ .profile = .button, .travel = 1.6 });
+        try c.center(face, try c.formatText(shared.message(.add_new), .{self.default_title}), 12.6, colors.ink);
         return;
     };
     if (end > b.x + 73) {
@@ -63,7 +64,7 @@ pub fn paint(self: *Terminal, c: anytype, b: Rect, focused: bool, comptime map: 
         const title = c.clipped(rect(b.x, b.y, end - b.x - 4, 30));
         try title.strong(rect(b.x + 26, b.y, width, 30), try c.format("{s}  {d}", .{ cur.shell.label(), cur.number }), 11.9, colors.ink);
         const x = b.x + 26 + width;
-        const desc = if (cur.exit_code) |rc| try c.formatText(shared.message("已退出  ·  {d}"), .{rc}) else cur.shell.location(cur.cwd);
+        const desc = if (cur.exit_code) |rc| try c.formatText(shared.message(.exited), .{rc}) else cur.shell.location(cur.cwd);
         if (end - x > 45) {
             try title.vline(x, b.y + 9, 12, colors.edge);
             try title.label(rect(x + 11, b.y, end - x - 16, 30), desc, 11.6, colors.muted);
@@ -93,12 +94,12 @@ fn paintBody(self: *Terminal, c: anytype, region: Rect, focused: bool, comptime 
         const lower = if (set.lower) set.active else set.partner.?;
         try pane(self, c, rect(region.x, region.y, self.area.width, top), upper, focused, map);
         try pane(self, c, rect(region.x, region.y + top + 1, self.area.width, region.height - top - 1), lower, focused, map);
-        const h = try c.divider(rect(region.x, region.y + top, self.area.width, 1), .vertical, map(.divider), c.tr("调整上下终端高度"));
+        const h = try c.divider(rect(region.x, region.y + top, self.area.width, 1), .vertical, map(.divider), translate(.resize_terminal_panes));
         try c.hline(region.x, region.y + top, self.area.width, ui.mix(colors.edge, colors.accent, h));
         try c.fill(rect(ui.cx(self.area) - 14, region.y + top - 1, 28, 2), ui.mix(colors.dim, colors.sky, h), 1);
     } else try pane(self, c, self.area, set.active, focused, map);
     if (!compact) {
-        const h = try c.divider(rect(self.rail.x, region.y, 1, region.height), .horizontal, map(.rail), c.tr("调整会话列表宽度"));
+        const h = try c.divider(rect(self.rail.x, region.y, 1, region.height), .horizontal, map(.rail), translate(.resize_session_list));
         try c.vline(self.rail.x, region.y, region.height, ui.mix(colors.line, colors.accent, h));
     }
 }
@@ -137,9 +138,9 @@ fn paintRail(self: *Terminal, c: anytype, comptime map: anytype) !void {
         try c.icon(rect(row.x + 5, row.y, 21, row.height), .terminal, 15, if (s.exit_code != null) color else c.list.theme.iconColor(.terminal));
         try c.strong(rect(row.x + 29, row.y + 1, space, 18), try c.format("{s}  {d}", .{ s.shell.label(), s.number }), 11.9, color);
         const root = std.fs.path.basename(location);
-        const hint = if (s.exit_code) |rc| try c.formatText(shared.message("退出  {d}"), .{rc}) else if (root.len == 0) location else root;
+        const hint = if (s.exit_code) |rc| try c.formatText(shared.message(.exit), .{rc}) else if (root.len == 0) location else root;
         try c.label(rect(row.x + 29, row.y + 18, space, 17), hint, 10.9, if (active) colors.sub else colors.muted);
-        if (over) try c.tool(rect(right(row) - 22, row.y + 8, 20, 20), map(.{ .close = id }), .close, c.tr("结束此终端"), false) else if (s.unread or set.partner == id) try c.fill(rect(right(row) - 12, ui.cy(row) - 2.5, 5, 5), if (s.unread) colors.aqua else colors.muted, 2.5);
+        if (over) try c.tool(rect(right(row) - 22, row.y + 8, 20, 20), map(.{ .close = id }), .close, translate(.end_this_session), false) else if (s.unread or set.partner == id) try c.fill(rect(right(row) - 12, ui.cy(row) - 2.5, 5, 5), if (s.unread) colors.aqua else colors.muted, 2.5);
     }
     try highlight.paint();
     if (set.list.items.len > rows) {
@@ -170,6 +171,7 @@ fn pane(self: *Terminal, canvas: anytype, b: Rect, id: usize, window_focused: bo
         const x = text.x + cell * f(g.cursor.x);
         const y = text.y + line * f(g.cursor.y);
         if (focused) {
+            c.clipped(text).textCaret(x, y, line);
             if (c.controls.reduce_motion or @mod(c.time, 1.1) < 0.68) try c.fill(rect(x, y + 1, 1.65, line - 2), colors.ink, 0);
         } else try c.hline(x, y + line - 2, cell, colors.muted);
     }

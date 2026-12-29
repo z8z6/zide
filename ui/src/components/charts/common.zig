@@ -1,3 +1,4 @@
+const translate = @import("../../messages.zig").tr;
 const std = @import("std");
 const ui = @import("../controls.zig");
 const rect = ui.rect;
@@ -84,7 +85,7 @@ pub fn dot(c: anytype, p: ui.Point, radius: f32, ink: ui.Color) !void {
 }
 
 pub fn empty(c: anytype, r: ui.Rect) !void {
-    try c.center(r, c.tr("暂无数据"), 12, c.colors().muted);
+    try c.center(r, translate(.no_data), 12, c.colors().muted);
 }
 
 pub const Frame = struct {

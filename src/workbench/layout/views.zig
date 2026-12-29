@@ -1,6 +1,7 @@
 //! A view is an arrangement within one layer. Only the visible arrangement
 //! is mounted in the frame. Documents, file indexes, jobs and shells stay
 //! owned by the layer and are never copied during a switch.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const Workspace = @import("../../editor/workspace.zig");
 const Panels = @import("panels.zig");
@@ -50,6 +51,8 @@ pub const Page = struct {
     positions: [Panels.max_documents]Location = @splat(.{}),
     jumps: @import("../editor/jump_history.zig") = .{},
     browser: Browser = .{},
+    browser_selection: Browser.Selection = .{},
+    browser_size: @import("../files/browser.zig").SelectionSize = .{},
     graph: Graph.View = .{},
     inspector: Inspector = .{},
     terminal: @import("zide_ui").Terminal.ViewState = .{},
@@ -70,7 +73,7 @@ pub const Page = struct {
         if (!self.generated) return title;
         const prefix = "视图 ";
         if (std.mem.startsWith(u8, title, prefix))
-            return std.fmt.bufPrint(buffer, "{s} {s}", .{ i18n.text("视图"), title[prefix.len..] }) catch title;
+            return std.fmt.bufPrint(buffer, "{s} {s}", .{ translate(.view), title[prefix.len..] }) catch title;
         return i18n.text(title);
     }
     pub fn rename(self: *Page, raw: []const u8) !void {
@@ -153,6 +156,7 @@ pub fn append(self: *Views, a: Allocator, title: []const u8) !*Page {
     return p;
 }
 fn destroyPage(a: Allocator, page: *Page) void {
+    page.browser_selection.deinit(a);
     page.jumps.deinit(a);
     a.destroy(page);
 }
@@ -199,8 +203,11 @@ pub fn apply(self: *Views, layer: anytype) !void {
             const title = try std.fmt.bufPrint(&name, "视图 {d}", .{self.serial + 1});
             const p = try self.append(layer.allocator, title);
             p.* = self.active().*;
-            // Copy the layout and cursor positions, never the owned timeline.
+            // Each view owns its jump history and multi-selection storage.
             p.jumps = .{};
+            p.browser_selection = .{};
+            p.browser.multi_select = false;
+            p.browser_size = .{};
             try p.rename(title);
             p.generated = true;
             self.serial += 1;
@@ -276,7 +283,7 @@ test "an explicit view name can equal a translated built-in caption" {
     const catalog = @import("../../strings.zig").catalog;
     const previous = i18n.language();
     defer i18n.setLanguage(previous);
-    i18n.setCatalog(&catalog);
+    i18n.setCatalog(catalog);
     defer i18n.setCatalog(null);
     var page: Page = .{};
     var buf: [72]u8 = undefined;

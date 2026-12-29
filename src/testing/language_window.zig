@@ -75,6 +75,7 @@ var stage: usize = 0;
 var next: f32 = 0;
 var started: f32 = 0;
 var diagnostics_frame: ?u64 = null;
+var refreshed_file = false;
 var original_clangd: ?*const @import("../lsp/session.zig") = null;
 const extra_file = "zz-unopened.json";
 const cpp_error = "zzz-unopened.cpp";
@@ -105,6 +106,7 @@ const HintScroll = struct {
     var step: usize = 0;
     var ticket: u64 = 0;
     var frames: usize = 0;
+    var typing: ?usize = null;
 
     fn fixture(proc: std.process.Init, comptime zig: bool) !void {
         const a = proc.arena.allocator();
@@ -119,6 +121,48 @@ const HintScroll = struct {
         try std.Io.Dir.cwd().writeFile(proc.io, .{ .sub_path = base ++ (if (zig) "/scroll.zig" else "/scroll.cpp"), .data = text.items });
     }
 
+    fn checkPaintedType(app: *App, row: usize) !void {
+        const doc = app.layer.ws.doc();
+        const visible = doc.inlay_hints.line(doc.revision, row);
+        if (visible.len == 0 or visible[0].kind != .type_hint) return error.MissingVisibleType;
+        const y = codePoint(app, doc.startOf(row)).y;
+        for (app.desk.main.list.commands.items) |cmd| {
+            if (cmd.paint != .text or @abs(cmd.bounds.y + cmd.bounds.height / 2 - y) > 1) continue;
+            if (std.mem.eql(u8, cmd.paint.text.value, visible[0].text())) return;
+        }
+        return error.MissingPaintedType;
+    }
+
+    // Check consecutive presented frames during editing and through a
+    // real server response. Check both the edited and an untouched line.
+    fn exerciseTyping(app: *App, n: usize) !bool {
+        const doc = app.layer.ws.doc();
+        const sample = "34567";
+        try checkPaintedType(app, 2);
+        try checkPaintedType(app, 6);
+        frames += 1;
+        if (n < sample.len) {
+            try events.typeText(&app.desk.main, sample[n..][0..1]);
+            if (doc.inlay_hints.line(doc.revision, 2).len == 0) return error.TypeLostOnKey;
+        } else if (n == sample.len) {
+            if (std.mem.find(u8, doc.line(2), "scale(120" ++ sample ++ ")") == null) return error.TypingNotApplied;
+            if (doc.inlay_hints.visit(doc.revision, .at(2, false)) == null) return false;
+            if (ticket == app.layer.language.manager.hint_ticket) return error.MissingHintRefresh;
+        } else if (n <= 2 * sample.len) {
+            try app.command(.undo);
+        } else {
+            if (doc.dirty()) return error.ModifiedFixture;
+            if (doc.inlay_hints.visit(doc.revision, .at(2, false)) == null) return false;
+            std.debug.print("{s} · {d} painted samples through typing, response and undo OK\n", .{ doc.name(), frames });
+            typing = null;
+            frames = 0;
+            return true;
+        }
+        typing = n + 1;
+        app.desk.invalidate();
+        return false;
+    }
+
     fn exercise(app: *App) !bool {
         const doc = app.layer.ws.doc();
         const view = &app.layer.view;
@@ -127,18 +171,13 @@ const HintScroll = struct {
         const returning = step > stops;
         const top = (if (returning) 2 * stops - step else step) * stride;
         if (!doc.wrapping.valid(doc)) return false;
+        if (typing) |n| return exerciseTyping(app, n);
         if (returning) {
             // Inspect a specific visible variable between wheel stops too.
             // All 512 labels have the same text, so also verify the y coordinate.
             const visual: usize = @intFromFloat(doc.scroll_y / view.line_height);
             const row = visual / 4 * 4 + 6;
-            const visible = doc.inlay_hints.line(doc.revision, row);
-            if (visible.len == 0 or visible[0].kind != .type_hint) return error.MissingTypeDuringScroll;
-            const y = codePoint(app, doc.startOf(row)).y;
-            for (surface.list.commands.items) |cmd| {
-                if (cmd.paint != .text or @abs(cmd.bounds.y + cmd.bounds.height / 2 - y) > 1) continue;
-                if (std.mem.eql(u8, cmd.paint.text.value, visible[0].text())) break;
-            } else return error.TypeNotDrawnDuringScroll;
+            try checkPaintedType(app, row);
             frames += 1;
         }
         if (@abs(doc.scroll_y - @as(f32, @floatFromInt(top)) * view.line_height) > 1) return false;
@@ -168,7 +207,10 @@ const HintScroll = struct {
             view.reduced = true;
             step = 0;
             frames = 0;
-            return true;
+            doc.move(doc.endOf(2) - 2, false); // Immediately before the ')' of scale(120).
+            typing = 0;
+            app.desk.invalidate();
+            return false;
         }
         const b = view.content();
         const delta = stride / 3 * 120;
@@ -345,10 +387,11 @@ pub fn exercise(app: *App) !void {
         8 => {
             if (!doc.index.diagnostics_ready or doc.index.issues.items.len == 0) return;
             original_clangd = (app.layer.language.manager.forDoc(ws, doc) orelse return error.MissingClangd).session;
-            // A language with no open editor must also be discovered.
+            // Background files and other languages must not be opened just
+            // because the user looks at the active document's Problems.
             for (app.layer.language.manager.slots.items) |slot| {
-                if (slot.project_only and slot.session.opts.server == .zig_analyzer) break;
-            } else return;
+                if (slot.session != original_clangd) return error.UnexpectedProblemServer;
+            }
             // Language.poll can publish diagnostics in this very tick. Hit
             // targets still describe the previous frame until the next paint.
             if (diagnostics_frame == null) {
@@ -636,7 +679,7 @@ pub fn exercise(app: *App) !void {
             if (!doc.start_page or !std.mem.eql(u8, doc.name(), "Start")) return error.UntranslatedStartPage;
             if (!events.drawnText(s, "Ctrl") or !events.drawnText(s, "Shift")) return error.MissingStartPageKeys;
             for (app.layer.language.manager.slots.items) |slot| {
-                if (slot.session == original_clangd and !slot.project_only and slot.state == .ready) break;
+                if (slot.session == original_clangd and slot.state == .ready) break;
             } else return error.EditorServerStoppedOnLastTab;
             try shot(app, "editor-welcome-light");
             app.setLanguage(.zh);
@@ -659,12 +702,10 @@ pub fn exercise(app: *App) !void {
             try app.command(.problems);
         },
         36 => {
-            if (!doc.index.diagnostics_ready or app.layer.problems.model.scanner != null) return;
+            if (!doc.index.diagnostics_ready) return;
             for (app.layer.problems.model.items) |item| {
-                if (!std.mem.endsWith(u8, item.path, cpp_error)) continue;
-                if (ws.findTab(item.path) != null or item.row != 1) return error.BadBackgroundClangd;
-                break;
-            } else return;
+                if (!ws.folders.equal(item.path, doc.path)) return error.UnexpectedBackgroundProblem;
+            }
             doc.index.clearIssues();
             try doc.index.addIssue(.{ .row = 4, .col = 17, .width = 10 }, multiline);
             app.put_text = events.Clipboard.write;
@@ -686,23 +727,36 @@ pub fn exercise(app: *App) !void {
                 app.desk.invalidate();
                 return;
             }
-            try shot(app, "lsp-project-problems");
+            try shot(app, "lsp-file-problems");
             const model = &app.layer.problems.model;
             const row = for (model.items, 0..) |item, i| {
                 if (item.uid == doc.uid) break i;
             } else return error.MissingMultilineText;
             try events.click(s, try events.target(s, .{ .copy_issue = row }));
             try events.Clipboard.expect(multiline);
-            const other = for (model.items, 0..) |item, i| {
-                if (std.mem.endsWith(u8, item.path, extra_file)) break i;
-            } else return error.NoUnopenedFileDiagnostic;
-            if (ws.findTab(model.items[other].path) != null) return error.ScanOpenedTab;
-            const expected = model.items[other].row;
-            try events.click(s, try events.target(s, .{ .issue = other }));
+            if (model.items.len != 1) return error.UnexpectedBackgroundProblem;
+            try events.click(s, try events.target(s, .{ .issue = row }));
             try events.Clipboard.expectNoWrite();
-            if (!std.mem.eql(u8, ws.doc().name(), extra_file) or ws.doc().location().row != expected) return error.WrongDiagnosticTarget;
+            if (doc.location().row != 4 or doc.location().col != 17) return error.WrongDiagnosticTarget;
+            try openFixture(app, extra_file);
+            if (model.at(ws.doc(), row) != null) return error.StaleProblemAction;
         },
         39 => {
+            if (!doc.index.diagnostics_ready) return;
+            const model = &app.layer.problems.model;
+            if (!model.current(doc)) return;
+            if (model.items.len == 0) return error.MissingCurrentFileDiagnostic;
+            for (model.items) |item| {
+                if (item.uid != doc.uid or !ws.folders.equal(item.path, doc.path)) return error.StaleProblemAfterSwitch;
+            }
+            if (!refreshed_file) {
+                try events.click(s, try events.target(s, .refresh_problems));
+                refreshed_file = true;
+                return;
+            }
+            const expected = model.items[0].row;
+            try events.click(s, try events.target(s, .{ .issue = 0 }));
+            if (doc.location().row != expected) return error.WrongDiagnosticTarget;
             try events.rightClick(s, try events.tab(s, .doc(ws.active)));
         },
         40 => {
@@ -725,7 +779,7 @@ pub fn exercise(app: *App) !void {
             try events.click(s, try events.menuItem(app, s, .copy_browser_path));
             try events.Clipboard.expect(ws.folders.paths[0]);
             app.put_text = Win.desktop.putText;
-            std.debug.print("Multiline diagnostics in tooltip and project table, unopened-file navigation, tab, file and folder clipboard actions OK\n", .{});
+            std.debug.print("Multiline diagnostics, current-file isolation and tab switching, file and folder clipboard actions OK\n", .{});
             std.debug.print("native language navigation, hover, Ctrl+click, completion, parameter and type hints, diagnostics, stale results, JSON pointers, Markdown anchors and empty editor OK\n", .{});
             return app.command(.quit);
         },

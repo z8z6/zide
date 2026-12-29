@@ -1,5 +1,7 @@
 //! A stand-alone picker. The gallery chooses how the color is used, and
 //! assigns actions to the three hit regions published by the component.
+const translate = @import("strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const ui = UI.controls;
@@ -46,9 +48,9 @@ pub fn paint(self: *Demo, canvas: types.Canvas, area: ui.Rect) !void {
     for (std.meta.tags(Picker.Part)) |part| {
         const action = types.Action{ .picker = part };
         const tip = switch (part) {
-            .field => c.tr("饱和度和亮度"),
-            .hue => c.tr("色相"),
-            .hex => c.tr("十六进制颜色"),
+            .field => translate(.saturation_and_brightness),
+            .hue => translate(.hue),
+            .hex => translate(.hex_color),
         };
         _ = try c.protectedHit(controls.bounds(part), action, tip);
         if (std.meta.eql(c.controls.pressed, @as(?types.Action, action)) or std.meta.eql(c.controls.keyboard, @as(?types.Action, action))) focus = part;
@@ -60,15 +62,15 @@ pub fn paint(self: *Demo, canvas: types.Canvas, area: ui.Rect) !void {
     const x = preview.x + 14;
     const top = preview.y + 11;
     const size = preview.width - 28;
-    try c.strong(rect(x, top, size - 76, 27), c.tr("实时预览"), 13, p.ink);
-    try c.textButton(rect(ui.right(preview) - 86, top, 72, 27), .reset_picker, .{ .label = c.tr("重置"), .icon = .undo });
+    try c.strong(rect(x, top, size - 76, 27), translate(.live_preview), 13, p.ink);
+    try c.textButton(rect(ui.right(preview) - 86, top, 72, 27), .reset_picker, .{ .label = sharedText(.reset), .icon = .undo });
     const value = ui.rgb(self.picker.value());
     const toggles = self.group();
     const tall = preview.height > 170;
     if (tall) {
-        self.options[0].label = c.tr("文字");
-        self.options[1].label = c.tr("描边");
-        self.options[2].label = c.tr("色阶");
+        self.options[0].label = translate(.text);
+        self.options[1].label = translate(.outline);
+        self.options[2].label = translate(.shades);
         try toggles.paint(c, rect(x, top + 38, size, 31));
     }
     const tones = !tall or toggles.selected(.{ .preview = .tones });

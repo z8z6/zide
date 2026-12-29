@@ -18,6 +18,8 @@ const base = scenario.base;
 const data = scenario.state;
 const project = scenario.entry.?;
 const sample = "const value = 1;\n";
+const marked_path = project ++ "/src/marked.zig";
+const delete_path = project ++ "/src/delete-me.zig";
 const long_title = "ViewportWindowManagement_跨窗口拖动与布局_ReleaseCoordinator.zig";
 const title_path = project ++ "/资源/" ++ long_title;
 const equal = std.mem.eql;
@@ -36,6 +38,8 @@ pub fn prepare(proc: std.process.Init) !void {
         \\
     });
     const current = try cwd().realPathFileAlloc(io, data, tmp);
+    try cwd().writeFile(io, .{ .sub_path = marked_path, .data = "// one\n// two\n// three\n" });
+    try cwd().writeFile(io, .{ .sub_path = delete_path, .data = sample });
     try cwd().writeFile(io, .{ .sub_path = data ++ "/config/storage.json", .data = try std.json.Stringify.valueAlloc(tmp, .{ .root = current }, .{}) });
     try cwd().writeFile(io, .{ .sub_path = data ++ "/config/preferences.json", .data = "{\"theme\":\"dark\",\"sound\":false}" });
     try cwd().writeFile(io, .{ .sub_path = project ++ "/示例.zide-workspace", .data =
@@ -68,7 +72,7 @@ pub fn serveWsl(proc: std.process.Init) !bool {
     return true;
 }
 
-const Plan = enum { idle, create_folder, open_workspace, manual_root, sftp_root, sftp_file, cancel, discard, save, open, overwrite, replace, save_as, folders, data_dir, remote, workspace, hidden };
+const Plan = enum { idle, create_folder, open_workspace, manual_root, sftp_root, sftp_file, cancel, discard, save, open, overwrite, replace, save_as, folders, data_dir, remote, workspace, hidden, cancel_delete, confirm_delete };
 var plan: Plan = .idle;
 var phase: usize = 0;
 var until: u64 = 0;
@@ -129,6 +133,10 @@ pub fn frame(app: *App, p: *App.Popup) !void {
     if (p.surface.list.theme != app.theme or p.surface.list.render_style != app.render_style) return error.DialogStyleMismatch;
     switch (plan) {
         .idle => return,
+        .cancel_delete, .confirm_delete => {
+            if (!hasCaption(p, "永久删除此文件？")) return error.UnexpectedDeletePrompt;
+            if (plan == .confirm_delete) try click(p, .accept) else try key(p, api.VK_ESCAPE);
+        },
         .cancel => {
             if (ui.i18n.language() == .en) {
                 if (!hasCaption(p, "Save changes before closing?") or !hasCaption(p, "Don't save") or !hasCaption(p, "Cancel")) return error.EnglishConfirmation;
@@ -625,6 +633,84 @@ pub fn exercise(app: *App, comptime resize: anytype) !void {
             const dock = &app.layer.frame.dock;
             if (dock.n_floating != 0 or !dock.isActive(.doc(0)) or ws.tabs.items.len != 1 or !ws.doc().start_page) return error.DraftLeftFloating;
             std.debug.print("Mixed and detached tab groups, cancel, discard and inactive view updates OK\n", .{});
+            const a = try cwd().realPathFileAlloc(io, marked_path, tmp);
+            const b = try cwd().realPathFileAlloc(io, delete_path, tmp);
+            Workspace.Bookmarks.forget(ws, a);
+            Workspace.Bookmarks.forget(ws, b);
+            try app.openFile(a);
+            ws.doc().move(ws.doc().startOf(2), false);
+            try app.command(.toggle_bookmark);
+            try app.openFile(b);
+            try app.act(.{ .gutter = 0 });
+            const state = try cwd().readFileAlloc(io, app.layer.session.bookmark_file, tmp, .limited(4096));
+            if (std.mem.find(u8, state, "marked.zig") == null or std.mem.find(u8, state, "delete-me.zig") == null) return error.BookmarksNotSaved;
+        },
+        19 => {
+            const s = &app.desk.main;
+            try input.rightClick(s, try input.tab(s, .doc(1)));
+        },
+        20 => {
+            const s = &app.desk.main;
+            try input.click(s, try input.menuItem(app, s, .pin_tab));
+            if (!ws.tabs.items[1].pinned) return error.TabNotPinned;
+            try app.command(.new_file);
+            try ws.doc().insert("// keep pending\n");
+            expect(.cancel);
+            try app.command(.close_unpinned);
+            if (ws.tabs.items.len != 3 or !ws.doc().dirty()) return error.PartialUnpinnedClose;
+        },
+        21 => {
+            const s = &app.desk.main;
+            try input.rightClick(s, try input.tab(s, .doc(1)));
+        },
+        22 => {
+            const s = &app.desk.main;
+            expect(.discard);
+            try input.click(s, try input.menuItem(app, s, .close_unpinned));
+            if (ws.tabs.items.len != 1 or !ws.doc().pinned or !equal(u8, ws.doc().name(), "delete-me.zig")) return error.PinnedTabLost;
+            try app.command(.bookmarks);
+        },
+        23 => {
+            const s = &app.desk.main;
+            const mark = Workspace.Bookmarks.target(ws, 1) orelse return error.BookmarkLost;
+            if (mark.tab != null or mark.row != 2) return error.BadClosedBookmark;
+            try input.click(s, try input.target(s, .{ .mark = 1 }));
+            if (!equal(u8, ws.doc().name(), "marked.zig") or ws.doc().location().row != 2) return error.BadBookmarkJump;
+            try app.command(.toggle_bookmark);
+        },
+        24 => {
+            const s = &app.desk.main;
+            try input.rightClick(s, try input.tab(s, .doc(0)));
+        },
+        25 => {
+            const s = &app.desk.main;
+            try input.click(s, try input.menuItem(app, s, .pin_tab));
+            if (ws.doc().pinned) return error.TabStillPinned;
+            try app.command(.close_unpinned);
+            if (!ws.doc().start_page or ws.tabs.items.len != 1) return error.ExpectedStartPage;
+            try app.command(.layout_reset);
+            app.selectItem(.browser);
+            const file = try cwd().realPathFileAlloc(io, marked_path, tmp);
+            app.layer.browser.locate(ws.mutableEntries(), ws.findEntry(file) orelse return error.MissingSample);
+            app.layer.browser.grid = false;
+        },
+        26, 28 => {
+            const s = &app.desk.main;
+            const file = try cwd().realPathFileAlloc(io, delete_path, tmp);
+            const i = ws.findEntry(file) orelse return error.DeleteWasNotCancelled;
+            const point = try input.target(s, .{ .browser = .{ .select = i } });
+            try input.rightClick(s, point);
+        },
+        27, 29 => {
+            const s = &app.desk.main;
+            expect(if (stage == 27) .cancel_delete else .confirm_delete);
+            try input.click(s, try input.menuItem(app, s, .delete_browser_file));
+        },
+        30 => {
+            if (cwd().access(io, delete_path, .{})) |_| return error.FileNotDeleted else |err| if (err != error.FileNotFound) return err;
+            try cwd().access(io, marked_path, .{});
+            if (Workspace.Bookmarks.target(ws, 0) != null) return error.DeletedFileBookmarkKept;
+            std.debug.print("Pinned tabs, cancel/discard, cross-file bookmark navigation and confirmed context file deletion OK\n", .{});
             try app.command(.quit);
         },
         else => return error.TestDidNotExit,

@@ -1,5 +1,6 @@
 //! IR visualizer. Edges always point into the top of a card. Back edges and
 //! edges that skip ranks travel outside the cards, including for self loops.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const kit = @import("zide_ui");
@@ -29,7 +30,7 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     const size = layout.size(metrics);
     const fit = @min((region.width - 38) / @max(1, size.x), (region.height - 38) / @max(1, size.y));
     try scene.grid(c, region, (cache.current orelse 0) + 1, std.math.clamp(fit, 0.60, 1.20));
-    const current = cache.current orelse return .{ .title = c.tr("基本块"), .empty = c.tr("没有可显示的函数体") };
+    const current = cache.current orelse return .{ .title = translate(.basic_blocks), .empty = translate(.no_function_body_to_visualize) };
     const scope = cache.regions.items[current];
     const doc = scene.doc;
     const line = doc.line(doc.rowAt(doc.caret.pos));
@@ -53,16 +54,16 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     if (raised) |i| if (i < boxes.len) try data.card(i);
 
     const detail = if (graph.truncated)
-        c.tr("已达到图形显示上限")
+        translate(.graph_display_limit_reached)
     else if (graph.missing > 0)
-        try c.formatText(messages.message("{d} 个未解析目标"), .{graph.missing})
+        try c.formatText(messages.message(.unresolved_targets), .{graph.missing})
     else
-        try c.formatText(messages.message("{d} 个块 · {d} 条边"), .{ graph.blocks.len, graph.edges.len });
+        try c.formatText(messages.message(.blocks_edges), .{ graph.blocks.len, graph.edges.len });
     return .{
         .title = if (cache.regions.items.len > 1) try c.format("{s}   {d}/{d}", .{ scope.label(doc), current + 1, cache.regions.items.len }) else scope.label(doc),
         .detail = detail,
         .warning = graph.truncated or graph.missing != 0,
-        .empty = if (boxes.len == 0) c.tr("没有可显示的函数体") else null,
+        .empty = if (boxes.len == 0) translate(.no_function_body_to_visualize) else null,
         .previous = current > 0,
         .next = current + 1 < cache.regions.items.len,
     };
@@ -168,9 +169,9 @@ const Drawing = struct {
             .row_height = metrics.height - 30,
         };
         const term = if (block.terminator) |span| short(span.text(doc)) else if (block.last) |span| short(span.text(doc)) else "";
-        const first = if (block.first) |span| short(span.text(doc)) else c.tr("空基本块");
+        const first = if (block.first) |span| short(span.text(doc)) else translate(.empty_block);
         const summary = if (std.mem.eql(u8, first, term) or term.len == 0) first else try c.format("{s}\n{s}", .{ first, term });
-        const tip = try c.format("{s}    L{d}\n{s}\n{s}", .{ node.title, block.row + 1, summary, c.tr("单击定位到块首，双击定位到终结指令") });
+        const tip = try c.format("{s}    L{d}\n{s}\n{s}", .{ node.title, block.row + 1, summary, translate(.click_for_block_start_double_click_for_terminator) });
         const hot = try c.hit(b, .{ .graph_node = i }, tip);
         try node.paint(c, b, .{ .selected = i == self.active, .hover = hot });
         const inner = c.clipped(b);
@@ -186,11 +187,11 @@ const Drawing = struct {
             const op = std.mem.sliceTo(term, ' ');
             const branch = if (block.outgoing > 0) self.graph.edges[block.edge_start].kind else Flow.Branch.direct;
             const text = if (block.unresolved != 0)
-                try c.formatText(messages.message("{d} 个未解析目标"), .{block.unresolved})
+                try c.formatText(messages.message(.unresolved_targets), .{block.unresolved})
             else if (branch == .fallthrough)
-                c.tr("顺序执行")
+                translate(.fallthrough)
             else if (branch == .inferred)
-                c.tr("推断的后继")
+                translate(.inferred_successor)
             else if (branch == .on_true and block.outgoing == 2)
                 ""
             else if (block.terminator != null) op else "";

@@ -192,7 +192,12 @@ fn drawContent(self: *Field, c: anytype, box: ui.Rect, state: State, suffix: []c
             try area.fittedTitle(rest, suffix, self.painted_size, .code, colors.sub);
         }
     }
-    if (focused and !self.read_only and self.caret == self.anchor) try area.vline(r.x + ui.f(cursor -| start_col) * cell, ui.cy(r) - 8, 16, colors.ink);
+    if (focused and !self.read_only) {
+        const x = r.x + ui.f(cursor -| start_col) * cell;
+        const y = ui.cy(r) - 8;
+        area.textCaret(x, y, 16);
+        if (self.caret == self.anchor) try area.vline(x, y, 16, colors.ink);
+    }
 }
 
 test "selection and insertion keep UTF-8 filenames intact" {

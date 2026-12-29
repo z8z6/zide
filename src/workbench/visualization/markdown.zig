@@ -1,5 +1,6 @@
 //! Read-only preview. Local images are decoded in the background. Links
 //! and pictures retain the source row as their navigation destination.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Scene = @import("scene.zig");
@@ -171,14 +172,14 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     }
     return .{
         .icon = .markdown,
-        .reset_tip = c.tr("重置预览缩放并回到顶部"),
-        .step_tips = .{ .previous = c.tr("上一节"), .next = c.tr("下一节") },
-        .title = if (region.width < 380) scene.doc.name() else try c.format("{s}   ·   {s}", .{ c.tr("Markdown 预览"), scene.doc.name() }),
-        .empty = if (page.blocks.items.len == 0) c.tr("暂无内容") else null,
+        .reset_tip = translate(.reset_preview_zoom_and_scroll_to_top),
+        .step_tips = .{ .previous = translate(.previous_section), .next = translate(.next_section) },
+        .title = if (region.width < 380) scene.doc.name() else try c.format("{s}   ·   {s}", .{ translate(.markdown_preview), scene.doc.name() }),
+        .empty = if (page.blocks.items.len == 0) translate(.no_content) else null,
         .detail = if (page.truncated)
-            c.tr("已达到文档预览上限")
+            translate(.document_preview_limit_reached)
         else if (count > 1 and section > 0)
-            try c.formatText(messages.message("第 {d}/{d} 节"), .{ section, count })
+            try c.formatText(messages.message(.section_progress), .{ section, count })
         else
             "",
         .warning = page.truncated,
@@ -200,7 +201,7 @@ const Drawing = struct {
         const z = self.z;
         const colors = c.colors();
         const action = ui.Action{ .graph_node = id };
-        const tip = try c.formatText(messages.message("单击定位到第 {d} 行"), .{block.row + 1});
+        const tip = try c.formatText(messages.message(.click_to_go_to_line), .{block.row + 1});
         const hot = if (block.continuation == 0) try c.hit(b, action, tip) else blk: {
             const x = block.continuation;
             const h = block.leading;

@@ -10,8 +10,11 @@ revision: ?u64 = null,
 folds: u64 = 0,
 page: ?Inlay.Page = null,
 due: ?u64 = null,
+settle_until: u64 = 0,
 ticket: u64 = 0,
 failures: u8 = 0,
+
+const edit_delay_ms = 220;
 
 fn nextPage(doc: *Doc, first: usize, last: usize) ?Inlay.Page {
     const folds = &doc.index.folds;
@@ -49,7 +52,19 @@ pub fn needsRequest(self: *Window, doc: *Doc, first: usize, last: usize, now: u6
     const folds = &doc.index.folds;
     const reset = self.revision != doc.revision or self.folds != folds.generation;
     if (reset) {
-        self.* = .{ .revision = doc.revision, .folds = folds.generation };
+        // A server refresh can reset this window during typing. The document
+        // still has its labels, so a reset must not bypass the quiet period.
+        const settle_until = if (self.revision == doc.revision)
+            self.settle_until
+        else if (doc.inlay_hints.active(doc.revision).len != 0)
+            now + edit_delay_ms
+        else
+            0;
+        self.* = .{
+            .revision = doc.revision,
+            .folds = folds.generation,
+            .settle_until = settle_until,
+        };
         doc.inlay_hints.invalidate();
     }
     const wanted = nextPage(doc, first, last);
@@ -57,9 +72,32 @@ pub fn needsRequest(self: *Window, doc: *Doc, first: usize, last: usize, now: u6
         self.page = wanted;
         self.ticket = 0;
         self.failures = 0;
-        self.due = if (wanted == null) null else now + @as(u64, if (reset) 80 else 24);
+        const delay: u64 = if (reset) 80 else 24;
+        self.due = if (wanted == null) null else @max(self.settle_until, now + delay);
     }
     return if (self.due) |due| now >= due else false;
+}
+
+/// A partially typed statement can make the server temporarily withdraw
+/// types. Confirm that first reduction once, without delaying new types or
+/// letting an old result mask a real removal after typing stops.
+pub fn retryReduction(self: *Window, doc: *const Doc, page: Inlay.Page, items: []const Inlay.Hint, now: u64) bool {
+    if (self.failures != 0 or self.settle_until == 0 or now > self.settle_until + 750) return false;
+    const displayed = doc.inlay_hints.pageItems(doc.revision, page);
+    if (displayed.len == 0) return false;
+    if (items.len != 0) {
+        var old_types: usize = 0;
+        var new_types: usize = 0;
+        for (displayed) |*item| {
+            if (item.kind == .type_hint) old_types += 1;
+        }
+        for (items) |*item| {
+            if (item.kind == .type_hint) new_types += 1;
+        }
+        if (new_types >= old_types) return false;
+    }
+    self.failed(now);
+    return true;
 }
 
 pub fn failed(self: *Window, now: u64) void {
@@ -158,6 +196,50 @@ test "folded pages are skipped, reopening a fold refreshes them and old tickets 
     try t.expect(!w.needsRequest(&doc, 0, 35, 130));
     try t.expectEqual(0, w.ticket);
     try t.expectEqual(127, w.ranges(&doc, &ranges_buf)[0].end.line);
+}
+
+test "typing coalesces refreshes and only the first transient loss of types is retried" {
+    const t = std.testing;
+    var doc = try Doc.init(t.allocator, "demo.zig", "const x = f(1);");
+    defer doc.deinit();
+    try doc.index.update(&doc);
+    var w = Window{};
+    const hints = [_]Inlay.Hint{
+        .{ .kind = .type_hint, .name = ": u32", .position = .{ .line = 0, .character = 7 } },
+        .{ .name = "n", .position = .{ .line = 0, .character = 12 } },
+    };
+    try t.expect(!w.needsRequest(&doc, 0, 0, 0));
+    const page = w.page.?;
+    try t.expect(try doc.inlay_hints.apply(&doc, doc.revision, page, &hints));
+    const generation = doc.inlay_hints.generation;
+    doc.move(doc.text().len, false);
+    for (" // type", 0..) |c, i| {
+        try doc.insert(&.{c});
+        try doc.index.update(&doc);
+        const now = 100 + i * 100;
+        try t.expect(!w.needsRequest(&doc, 0, 0, now));
+        try t.expect(!w.needsRequest(&doc, 0, 0, now + 99));
+        try t.expectEqual(2, doc.inlay_hints.active(doc.revision).len);
+        try t.expectEqual(generation, doc.inlay_hints.generation);
+    }
+    // A workspace/inlayHint/refresh notification resets the request window.
+    w = .{};
+    try t.expect(!w.needsRequest(&doc, 0, 0, 900));
+    try t.expect(!w.needsRequest(&doc, 0, 0, 990));
+    const due = w.due.?;
+    try t.expect(w.needsRequest(&doc, 0, 0, due));
+    try t.expect(!w.retryReduction(&doc, page, &hints, due));
+    w.ticket = 42;
+    w.due = null;
+    try t.expect(w.retryReduction(&doc, page, hints[1..], due));
+    try t.expectEqual(0, w.ticket);
+    try t.expect(!w.needsRequest(&doc, 0, 0, due + 249));
+    try t.expectEqual(2, doc.inlay_hints.line(doc.revision, 0).len);
+    try t.expect(w.needsRequest(&doc, 0, 0, due + 250));
+    try t.expect(!w.retryReduction(&doc, page, &.{}, due + 250));
+    try t.expect(try doc.inlay_hints.apply(&doc, doc.revision, page, &.{}));
+    try t.expectEqual(0, doc.inlay_hints.active(doc.revision).len);
+    try t.expect(!w.needsRequest(&doc, 0, 0, due + 1000));
 }
 
 test "temporary failures back off and never mark a missing page as ready" {

@@ -1,4 +1,5 @@
 //! Route host events to the active example only.
+const translate = @import("strings.zig").tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Win = @import("win");
@@ -14,7 +15,7 @@ fn confirmPaste(context: *anyopaque) anyerror!bool {
     const host: *@import("main.zig").Desktop.Dialogs = @ptrCast(@alignCast(context));
     return host.confirm(.{
         .title = "粘贴多行内容到终端？",
-        .detail = UI.i18n.text("换行可能会立即执行命令。请确认剪贴板中的内容可信。"),
+        .detail = translate(.line_breaks_may_run_commands_immediately_check_the),
         .accept = "继续粘贴",
         .danger = true,
     });
@@ -91,7 +92,7 @@ fn keyboard(app: anytype, window: *Win.Window, k: Win.KeyEvent, now: f32) !bool 
             switch (code) {
                 api.VK_ESCAPE => picker.cancel(),
                 api.VK_BACK, api.VK_DELETE => picker.backspace(),
-                api.VK_RETURN => if (!picker.commit()) app.notifyCaption(true, "请输入三位或六位十六进制颜色"),
+                api.VK_RETURN => if (!picker.commit()) app.notifyCaption(true, .enter_three_or_six_hex_digits),
                 api.VK_TAB => {
                     picker.cancel();
                     ctl.focusNext(k.modifiers.shift);

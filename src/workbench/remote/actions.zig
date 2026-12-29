@@ -109,6 +109,24 @@ fn selectedFile(layer: *Layer) ![]const u8 {
     return ws.relative(entry.path);
 }
 
+pub fn deleteFile(app: *App, path: []const u8) !void {
+    const ws = &app.layer.ws;
+    const remote = ws.remote() orelse return error.RemoteDisconnected;
+    const index = ws.findEntry(path) orelse return error.SelectRemoteFile;
+    if (ws.entries()[index].folder) return error.SelectRemoteFile;
+    if (ws.findTab(path) != null) return error.RemoteFileOpen;
+    const file = ws.relative(path);
+    const detail = try std.fmt.allocPrint(app.allocator, "{s}   /   {s}", .{ remote.connection.profile.name, file });
+    defer app.allocator.free(detail);
+    if (try Confirm.confirm(app, .{
+        .title = "永久删除远程文件？",
+        .detail = detail,
+        .hint = "删除后无法撤销。",
+        .accept = "永久删除",
+        .danger = true,
+    })) try remote.submit(.{ .delete = file });
+}
+
 pub fn submitPrompt(app: *App) !void {
     const o = &app.overlay;
     const layer = app.layer;
@@ -250,16 +268,11 @@ pub fn execute(app: *App, cmd: ui.Command) !void {
         .remote_folder => prompt(app, .mkdir, ""),
         .remote_rename => prompt(app, .rename, try selectedFile(layer)),
         .remote_delete => {
-            const file = try selectedFile(layer);
-            const detail = try std.fmt.allocPrint(app.allocator, "{s}   /   {s}", .{ remote.connection.profile.name, file });
-            defer app.allocator.free(detail);
-            if (try Confirm.confirm(app, .{
-                .title = "永久删除远程文件？",
-                .detail = detail,
-                .hint = "删除后无法撤销。",
-                .accept = "永久删除",
-                .danger = true,
-            })) try remote.submit(.{ .delete = file });
+            const index = layer.browser.selected orelse return error.SelectRemoteFile;
+            if (index >= ws.entries().len) return error.SelectRemoteFile;
+            const file = try app.allocator.dupe(u8, ws.entries()[index].path);
+            defer app.allocator.free(file);
+            try deleteFile(app, file);
         },
         .remote_disconnect => {
             try remote.disconnect();

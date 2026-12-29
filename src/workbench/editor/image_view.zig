@@ -12,6 +12,6 @@ pub fn paint(picture: *Picture, c: ui.Canvas, b: ui.Rect, show_info: bool) !void
     try picture.view.paintViewer(c, b, &picture.bitmap, .{
         .canvas = .image_canvas,
         .map = map,
-        .info = Info.control(c, .image, show_info, null),
+        .info = Info.control(.image, show_info, null),
     });
 }

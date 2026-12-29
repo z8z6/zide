@@ -71,6 +71,132 @@ pub fn invalidate(self: *Hints) void {
     for (self.pages.items) |*entry| entry.used = null;
 }
 
+/// Half-open replacement in source bytes relative to the respective lines.
+/// The unchanged suffix starts at (old_row, old_end) before the edit, and
+/// at (new_row, new_end) afterwards.
+pub const Edit = struct {
+    row: usize,
+    start: usize,
+    removed: []const u8,
+    old_row: usize,
+    old_end: usize,
+    new_row: usize,
+    new_end: usize,
+
+    // Renaming or backspacing part of a word need not remove its label.
+    // Don't transfer labels across a removed separator or a deleted word.
+    fn wordAnchor(self: Edit, item: *const Item, bytes: []const u8) ?usize {
+        if (self.row != self.old_row or self.row != self.new_row) return null;
+        const at = switch (item.kind) {
+            .type_hint => if (item.byte == self.old_end and self.new_end > 0 and
+                identifierByte(bytes[self.new_end - 1])) self.new_end else return null,
+            .parameter => if (item.byte == self.start and self.start < bytes.len and
+                identifierByte(bytes[self.start])) self.start else return null,
+        };
+        for (self.removed) |ch| if (!identifierByte(ch)) return null;
+        for (bytes[self.start..self.new_end]) |ch| if (!identifierByte(ch)) return null;
+        return at;
+    }
+};
+
+fn identifierByte(ch: u8) bool {
+    return ch >= 0x80 or std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$';
+}
+
+/// Carry display positions forward without treating the old server reply
+/// as fresh coverage. Ordinary typing visits only hints on the edited line.
+pub fn edited(self: *Hints, doc: *const Doc, previous: u64, e: Edit) void {
+    if (self.revision == null) return;
+    if (self.revision != previous) return self.clear();
+    self.revision = doc.revision;
+    self.invalidate();
+    const first = lowerBound(self.items.items, e.row);
+    if (first == self.items.items.len) return;
+    const end = lowerBound(self.items.items, e.old_row + 1);
+    var kept = first;
+    var changed = false;
+    var byte: usize = 0;
+    var column: usize = 0;
+    for (self.items.items[first..end], first..) |*item, i| {
+        const left = item.row == e.row and item.beforeBreak(e.start);
+        const right = item.row == e.old_row and !item.beforeBreak(e.old_end);
+        const row = if (left) e.row else e.new_row;
+        const bytes = doc.line(row);
+        var at = if (left)
+            item.byte
+        else if (right)
+            e.new_end + (item.byte - e.old_end)
+        else
+            e.wordAnchor(item, bytes) orelse continue;
+        if (left and at == e.start) {
+            // A typed suffix extends the identifier to the left of a type.
+            const limit = if (e.row == e.new_row) e.new_end else bytes.len;
+            while (at < limit and identifierByte(bytes[at])) at += 1;
+        } else if (right and e.old_row == e.row and e.start == e.old_end and
+            e.new_row == e.row and item.byte == e.start and at < bytes.len and
+            identifierByte(bytes[at]) and at > e.start and identifierByte(bytes[at - 1]))
+        {
+            // Extending the front of an argument keeps its label before it.
+            while (at > e.start and identifierByte(bytes[at - 1])) at -= 1;
+        }
+        if (item.kind == .type_hint and item.text().len != 0 and item.text()[0] == ':') {
+            const suffix = std.mem.trimStart(u8, bytes[at..], " \t");
+            if (suffix.len != 0 and suffix[0] == ':' and !std.mem.startsWith(u8, suffix, ":=")) continue;
+        }
+        if (item.kind == .parameter and (at >= bytes.len or std.ascii.isWhitespace(bytes[at]))) continue;
+        if (kept > first and self.items.items[kept - 1].row == row and self.items.items[kept - 1].byte >= at) continue;
+        if (row != item.row or at != item.byte or !left) {
+            // Tab stops depend on the new prefix. Measure each byte of the
+            // suffix line at most once, even on calls with many arguments.
+            const old_column = item.column;
+            if (row != e.new_row) {
+                item.column = doc.tabs.width(bytes[0..at], 0);
+            } else {
+                column += doc.tabs.width(bytes[byte..at], column);
+                byte = at;
+                item.column = column;
+            }
+            if (row != item.row or at != item.byte or item.column != old_column) changed = true;
+            item.row = row;
+            item.byte = at;
+        }
+        if (kept != i) self.items.items[kept] = item.*;
+        kept += 1;
+    }
+    if (kept != end) {
+        self.items.replaceRangeAssumeCapacity(kept, end - kept, &.{});
+        changed = true;
+    }
+    if (e.new_row != e.old_row) {
+        for (self.items.items[kept..]) |*item| item.row = item.row - e.old_row + e.new_row;
+        self.repage(doc.index.lang == .python, e.new_row);
+        changed = true;
+    }
+    if (changed) self.generation +%= 1;
+}
+
+/// A newline can split a cached page. Keep the shifted labels evictable
+/// while the viewport schedules new requests for their current source rows.
+fn repage(self: *Hints, python: bool, focus: usize) void {
+    self.pages.clearRetainingCapacity();
+    var first: usize = 0;
+    var next: usize = 0;
+    while (next < self.items.items.len) {
+        const page = Inlay.Page.at(self.items.items[next].row, python);
+        if (self.pages.items.len == page_limit) {
+            // A split at the bottom of a full cache must not evict the
+            // variable being edited. Discard the more distant end instead.
+            if (page.first -| focus > focus -| self.pages.items[0].page.end) break;
+            first += self.pages.orderedRemove(0).count;
+        }
+        const end = lowerBound(self.items.items, page.end);
+        self.pages.appendAssumeCapacity(.{ .page = page, .count = end - next, .used = null });
+        next = end;
+    }
+    self.items.shrinkRetainingCapacity(next);
+    if (first != 0) self.items.replaceRangeAssumeCapacity(0, first, &.{});
+}
+
 fn touch(self: *Hints) u64 {
     self.clock +%= 1;
     return self.clock;
@@ -123,6 +249,11 @@ pub fn line(self: *const Hints, revision: u64, row: usize) []const Item {
     var hi = lo;
     while (hi < all.len and all[hi].row == row) hi += 1;
     return all[lo..hi];
+}
+
+pub fn pageItems(self: *const Hints, revision: u64, page: Inlay.Page) []const Item {
+    const all = self.active(revision);
+    return all[lowerBound(all, page.first)..lowerBound(all, page.end)];
 }
 
 /// Sort and materialize a bounded server reply. An invalid UTF-16 position
@@ -186,11 +317,13 @@ fn same(a: []const Item, b: []const Item) bool {
 
 fn replace(self: *Hints, a: std.mem.Allocator, revision: u64, page: Inlay.Page, labels: []const Item) !bool {
     const current = self.active(revision);
-    const old_len = lowerBound(current, page.end) - lowerBound(current, page.first);
+    const old_len = self.pageItems(revision, page).len;
     const count = current.len - old_len + labels.len;
     // Allocate before changing the old snapshot. A failed update leaves
     // both the display and its coverage intact.
-    try self.pages.ensureTotalCapacity(a, @min(page_limit, self.pages.items.len + 1));
+    // A line insertion must be able to split pages without allocating in
+    // the middle of an already committed document edit.
+    try self.pages.ensureTotalCapacity(a, page_limit);
     try self.items.ensureTotalCapacity(a, @min(item_limit, count));
     if (self.revision != revision) {
         self.items.clearRetainingCapacity();
@@ -226,7 +359,7 @@ fn replace(self: *Hints, a: std.mem.Allocator, revision: u64, page: Inlay.Page, 
     return true;
 }
 
-test "out-of-order pages merge, empty replies replace only their rows and edits invalidate all pages" {
+test "editing invalidates page coverage without losing cached labels on other lines" {
     const t = std.testing;
     const source: [384][4]u8 = @splat("x=1\n".*);
     var doc = try Doc.init(t.allocator, "page.zig", std.mem.asBytes(&source));
@@ -262,11 +395,28 @@ test "out-of-order pages merge, empty replies replace only their rows and edits 
     try t.expectEqualStrings(": u32", cache.line(rev, 127)[0].text());
     try t.expectEqualStrings(": T", cache.line(rev, 260)[0].text());
     try doc.insert(" ");
-    try t.expectEqual(0, cache.active(doc.revision).len);
+    try t.expectEqual(2, cache.active(doc.revision).len);
+    for ([_]Inlay.Page{ first, second, last }) |page| try t.expect(cache.visit(doc.revision, page) == null);
     try t.expect(!try cache.apply(&doc, rev, second, &annotations));
     try t.expect(try cache.apply(&doc, doc.revision, second, &annotations));
-    try t.expectEqual(2, cache.active(doc.revision).len);
-    try t.expectEqual(1, cache.pages.items.len);
+    try t.expectEqual(4, cache.active(doc.revision).len);
+    try t.expectEqual(3, cache.pages.items.len);
+
+    // The line at the page boundary must switch pages in both directions.
+    doc.move(doc.startOf(127), false);
+    try doc.insert("\n");
+    try t.expectEqual(0, cache.line(doc.revision, 127).len);
+    try t.expectEqualStrings(": u32", cache.line(doc.revision, 128)[0].text());
+    try t.expectEqual(2, cache.line(doc.revision, 129).len);
+    try t.expectEqualStrings(": T", cache.line(doc.revision, 261)[0].text());
+    try t.expect(!try cache.apply(&doc, doc.revision, first, &.{}));
+    try doc.undo(false);
+    try t.expectEqualStrings(": u32", cache.line(doc.revision, 127)[0].text());
+    try t.expectEqual(2, cache.line(doc.revision, 128).len);
+    try t.expectEqualStrings(": T", cache.line(doc.revision, 260)[0].text());
+    try doc.replace(.{ .start = doc.startOf(127), .end = doc.startOf(129) }, "", null);
+    try t.expectEqual(1, cache.active(doc.revision).len);
+    try t.expectEqualStrings(": T", cache.line(doc.revision, 258)[0].text());
 }
 
 test "bounded page cache evicts least recently used labels and empty coverage together" {
@@ -300,7 +450,61 @@ test "bounded page cache evicts least recently used labels and empty coverage to
     try t.expectEqual(0, cache.visit(2, .at(0, false)).?);
 }
 
-test "labels use UTF-16 positions, never modify source and disappear on edit" {
+test "splitting a full cache keeps the type next to the edit at the end of a long file" {
+    const t = std.testing;
+    const source: [page_limit * 128][4]u8 = @splat("x=1\n".*);
+    var doc = try Doc.init(t.allocator, "large.zig", std.mem.asBytes(&source));
+    defer doc.deinit();
+    const cache = &doc.inlay_hints;
+    for (0..page_limit) |i| {
+        const page = Inlay.Page.at(i * 128, false);
+        _ = try cache.apply(&doc, doc.revision, page, &.{
+            .{ .kind = .type_hint, .name = ": u32", .position = .{ .line = page.first, .character = 1 } },
+            .{ .kind = .type_hint, .name = ": i32", .position = .{ .line = page.end - 1, .character = 1 } },
+        });
+    }
+    doc.move(doc.startOf(source.len - 1), false);
+    try doc.insert("\n");
+    try t.expectEqual(page_limit, cache.pages.items.len);
+    try t.expectEqual(0, cache.line(doc.revision, 0).len);
+    try t.expectEqualStrings(": i32", cache.line(doc.revision, source.len)[0].text());
+    try t.expect(!try cache.apply(&doc, doc.revision, .at(source.len, false), &.{
+        .{ .kind = .type_hint, .name = ": i32", .position = .{ .line = source.len, .character = 1 } },
+    }));
+    try doc.undo(false);
+    try t.expectEqualStrings(": i32", cache.line(doc.revision, source.len - 1)[0].text());
+}
+
+test "a split line and its undo preserve UTF-8 anchors and tab stop widths" {
+    const t = std.testing;
+    const src = "const value = mix(12,\t34);";
+    var doc = try Doc.init(t.allocator, "demo.zig", src);
+    defer doc.deinit();
+    const cache = &doc.inlay_hints;
+    const split = std.mem.find(u8, src, "12").?;
+    const hints = [_]Inlay.Hint{
+        .{ .kind = .type_hint, .name = ": f32", .position = try wire.position(src, "const value".len) },
+        .{ .name = "first", .position = try wire.position(src, split) },
+        .{ .name = "second", .position = try wire.position(src, std.mem.find(u8, src, "34").?) },
+    };
+    try t.expect(try cache.apply(&doc, doc.revision, .at(0, false), &hints));
+    doc.move(split, false);
+    try doc.insert("\n\t/* 中文 */ ");
+    try t.expectEqual(1, cache.line(doc.revision, 0).len);
+    try t.expectEqual(2, cache.line(doc.revision, 1).len);
+    for (cache.line(doc.revision, 1), [_][]const u8{ "12", "34" }) |*item, token| {
+        const bytes = doc.line(1);
+        try t.expectEqual(std.mem.find(u8, bytes, token).?, item.byte);
+        try t.expectEqual(doc.tabs.width(bytes[0..item.byte], 0), item.column);
+    }
+    try doc.undo(false);
+    try t.expect(!try cache.apply(&doc, doc.revision, .at(0, false), &hints));
+    for (cache.line(doc.revision, 0)) |*item| try t.expectEqual(doc.tabs.width(src[0..item.byte], 0), item.column);
+    try doc.replace(.{ .start = 0, .end = doc.text().len }, "fn f() void {}", null);
+    try t.expectEqual(0, cache.active(doc.revision).len);
+}
+
+test "parameter labels use UTF-16 positions and follow arguments through edits" {
     const t = std.testing;
     const src = "mix(\"😀中\", 12, width, 0.5)";
     var d = try Doc.init(t.allocator, "sample.cpp", src);
@@ -329,10 +533,15 @@ test "labels use UTF-16 positions, never modify source and disappear on edit" {
     try t.expect(!d.dirty());
     d.move(twelve, false);
     try d.insert("1");
-    try t.expectEqual(0, d.inlay_hints.active(d.revision).len);
+    const shifted = d.inlay_hints.line(d.revision, 0);
+    try t.expectEqual(2, shifted.len);
+    try t.expectEqual(twelve, shifted[0].byte);
+    try t.expectEqual(std.mem.find(u8, src, "0.5").? + 1, shifted[1].byte);
     try t.expect(!try d.inlay_hints.apply(&d, rev, .at(0, false), &params));
     try d.undo(false);
     try t.expectEqualStrings(src, d.text());
+    try t.expectEqual(2, d.inlay_hints.line(d.revision, 0).len);
+    try t.expect(!try d.inlay_hints.apply(&d, d.revision, .at(0, false), &params));
     d.inlay_hints.clear();
     try d.reflow(0);
     try t.expectEqual(d.location().col, d.displayLocation().col);
@@ -375,8 +584,14 @@ test "inferred types belong to the preceding identifier across wraps and end of 
     const revision = d.revision;
     d.move(name_end, false);
     try d.insert("数");
-    try t.expectEqual(0, d.inlay_hints.active(d.revision).len);
+    try t.expectEqual(2, d.inlay_hints.active(d.revision).len);
+    try t.expectEqual(name_end + "数".len, d.inlay_hints.line(d.revision, 0)[0].byte);
     try t.expect(!try d.inlay_hints.apply(&d, revision, .at(0, false), &hints));
+    try d.undo(false);
+    try t.expectEqual(name_end, d.inlay_hints.line(d.revision, 0)[0].byte);
+    try d.insert(": u32");
+    try t.expectEqual(0, d.inlay_hints.line(d.revision, 0).len);
+    try t.expectEqual(1, d.inlay_hints.line(d.revision, 1).len);
 }
 
 test "all soft wrap widths round trip clicks, labels, tabs and nested arguments" {

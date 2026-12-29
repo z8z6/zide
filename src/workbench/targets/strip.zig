@@ -1,5 +1,6 @@
 //! The two selectors and three actions stay in place as the title rolls.
 //! Keep the exact same bounds for rendering, hit testing and the native caption.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Layer = @import("../layers.zig").Layer;
@@ -46,9 +47,9 @@ pub fn paint(c: C, r: Rect, layer: *Layer, expanded: ?ui.Command) !void {
     const ctx = context(layer);
     const tests = pin.mode == .tests;
     const standalone = !pin.empty() and pin.key.len == 0;
-    const profile = if (ctx) |value| variant(value) else if (standalone) c.tr("本地") else c.tr("配置");
+    const profile = if (ctx) |value| variant(value) else if (standalone) translate(.local) else translate(.config);
     const display = if (ctx != null and pin.profile.len == 0 and !tests) ctx.?.label(pin.target) else pin.display();
-    const label = if (display.len > 0) display else if (tests) c.tr("全部测试") else if (!pin.empty()) c.tr("默认构建") else c.tr("选择目标");
+    const label = if (display.len > 0) display else if (tests) translate(.run_all) else if (!pin.empty()) translate(.build_default) else translate(.select_target);
     const actions = r.width >= 141;
     const action_w: f32 = if (actions) 99 else 0;
     const variant_w: f32 = if (r.width >= 225) @min(101, r.width - action_w - 42, @max(82, @ceil(c.font(.ui, 12.5).width(profile)) + 46)) else 0;

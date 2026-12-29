@@ -1,3 +1,5 @@
+const translate = @import("../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const messages = @import("../strings.zig").catalog;
 const std = @import("std");
 const ui = @import("interface.zig");
@@ -30,23 +32,23 @@ pub const Prompt = enum {
     rename,
     pub fn title(self: Prompt) []const u8 {
         return switch (self) {
-            .quick => ui.i18n.text("快速连接 SSH"),
-            .add => ui.i18n.text("保存 SSH 连接"),
-            .proxy => ui.i18n.text("添加代理     名称  协议  地址    可选 cred 使用 Windows 凭据"),
-            .forward => ui.i18n.text("添加本层端口转发     L 本地   R 远程   D 动态"),
-            .search => ui.i18n.text("搜索远程文件内容"),
-            .mkdir => ui.i18n.text("新建远程文件夹"),
-            .rename => ui.i18n.text("重命名选中的远程文件"),
+            .quick => translate(.quick_connect_via_ssh),
+            .add => translate(.save_ssh_connection),
+            .proxy => translate(.add_proxy_name_protocol_address_optional_cred_for),
+            .forward => translate(.forward_a_port_on_this_layer_l_local),
+            .search => translate(.search_remote_file_contents),
+            .mkdir => translate(.new_remote_folder),
+            .rename => translate(.rename_selected_remote_file),
         };
     }
     pub fn hint(self: Prompt) []const u8 {
         return switch (self) {
-            .quick, .add => ui.i18n.text("user@host:22 /project    或    SSH 别名"),
-            .proxy => ui.i18n.text("office socks5 127.0.0.1:1080    或    work http proxy:3128 cred"),
-            .forward => ui.i18n.text("L 8080 localhost:80    或    R 9000 localhost:9000    或    D 1080"),
-            .rename => ui.i18n.text("相对于项目根目录，例如 src/main.zig"),
-            .mkdir => ui.i18n.text("相对于项目根目录，例如 src/net"),
-            .search => ui.i18n.text("输入要查找的文本，区分大小写"),
+            .quick, .add => translate(.user_host_22_project_or_ssh_alias),
+            .proxy => translate(.office_socks5_127_0_0_1_1080_or),
+            .forward => translate(.l_8080_localhost_80_or_r_9000_localhost),
+            .rename => translate(.relative_file_hint),
+            .mkdir => translate(.relative_folder_hint),
+            .search => translate(.enter_case_sensitive_search_text),
         };
     }
 };
@@ -200,7 +202,7 @@ pub fn filter(self: *Overlay, ws: *Workspace) void {
         },
         .tabs => {
             for (ws.tabs.items, 0..) |*tab, i| if (!tab.start_page and ws.matching.find(tab.name(), q) != null) self.add(.{ .tab = i });
-            for (@import("layout/panels.zig").tools) |tool| if (ui.i18n.matches(tool.label(), q)) self.add(.{ .dock = .{ .tab = tool } });
+            for (@import("layout/panels.zig").tools) |tool| if (messages.matches(tool.labelId(), q)) self.add(.{ .dock = .{ .tab = tool } });
         },
         .quick => {
             if (ws.files.names.records.len != 0) {
@@ -253,6 +255,7 @@ pub fn paint(self: *Overlay, c: Canvas, frame: *Frame, chrome: *Chrome, ws: *Wor
     }
     if (self.mode != .find) {
         c.controls.modal();
+        if (self.mode == .completion or self.mode == .language_info) view.textCaret(c, ws.doc());
         _ = try c.hit(c.clip, .cmd(.dismiss), "");
         if (self.input()) {
             const dim: f32 = if (c.list.theme == .light) 0.23 else if (self.hasPalette()) 0.35 else 0.44;
@@ -268,10 +271,10 @@ pub fn paint(self: *Overlay, c: Canvas, frame: *Frame, chrome: *Chrome, ws: *Wor
             self.bounds = b;
             try c.popup(b);
             _ = try c.hit(b, .block, "");
-            try c.strong(rect(b.x + 17, b.y + 8, b.width - 35, 24), if (remote) self.prompt.title() else c.tr("重命名当前视图"), 13, colors.ink);
-            try self.inputField(c, rect(b.x + 17, b.y + 31, b.width - 34, 37), if (remote) self.prompt.hint() else c.tr("输入视图名称"));
+            try c.strong(rect(b.x + 17, b.y + 8, b.width - 35, 24), if (remote) self.prompt.title() else translate(.rename_current_view), 13, colors.ink);
+            try self.inputField(c, rect(b.x + 17, b.y + 31, b.width - 34, 37), if (remote) self.prompt.hint() else translate(.enter_a_view_name));
             try c.hline(b.x + 12, b.y + 67, b.width - 24, colors.line);
-            try c.label(rect(b.x + 17, b.y + 69, b.width - 34, 25), c.tr("Enter  确认       Esc  取消"), 11.7, colors.sub);
+            try c.label(rect(b.x + 17, b.y + 69, b.width - 34, 25), translate(.enter_confirm_esc_cancel), 11.7, colors.sub);
         },
         .completion => try self.completionMenu(c),
         .language_info => try self.infoCard(c, info_style),
@@ -343,6 +346,7 @@ pub fn inputField(self: *Overlay, c: Canvas, r: ui.Rect, placeholder: []const u8
         if (self.select_all) try local.fill(rect(start, ui.cy(r) - 10, w, 20), colors.selected, 2);
         try local.code(rect(start, r.y, w + 6, r.height), self.value(), size, colors.ink);
     }
+    local.textCaret(start + w, ui.cy(r) - 8, 16);
     if (!self.select_all and (c.controls.reduce_motion or @sin((c.time - self.opened) * 5.5) > -0.25)) try local.fill(rect(start + w, ui.cy(r) - 8, 1.4, 16), colors.ink, 0);
 }
 fn scopes(self: *Overlay, c: Canvas, b: ui.Rect, indexing: bool) !void {
@@ -352,7 +356,7 @@ fn scopes(self: *Overlay, c: Canvas, b: ui.Rect, indexing: bool) !void {
     if (b.width > 472) {
         const left = right(track) + 10;
         const y = track.y + 1;
-        try c.text(rect(left, y, right(b) - left - 21, 25), .{ .value = if (indexing) c.tr("正在索引…") else try c.formatText(messages.message("{d} 个结果"), .{self.count}), .size = 11.5, .color = colors.sub, .right = true });
+        try c.text(rect(left, y, right(b) - left - 21, 25), .{ .value = if (indexing) translate(.indexing) else try c.formatText(messages.message(.found), .{self.count}), .size = 11.5, .color = colors.sub, .right = true });
     }
 }
 
@@ -387,10 +391,10 @@ fn palette(self: *Overlay, c: Canvas, ws: *Workspace, reveal: f32) !void {
     try c.material(b, c.tone(0x25262c, 0xf3f5fa), 6, .popup, reveal);
     _ = try c.hit(b, .block, "");
     try c.icon(rect(b.x + 15, b.y + 5, 28, 42), if (go) .hash else if (self.mode == .commands) .command else .search, 18, if (go or self.mode == .commands) colors.ink else c.list.theme.iconColor(.search));
-    const placeholder = if (self.mode == .references) (if (self.related) c.tr("筛选相关定义或路径…") else c.tr("筛选引用路径…")) else if (search) (if (w >= 435) c.tr("搜索文件、符号或操作…") else c.tr("搜索…")) else if (go) c.tr("输入行号") else if (self.mode == .commands) c.tr("输入命令名称…") else if (self.mode == .tabs) c.tr("查找标签或面板…") else c.tr("输入文件名或路径…");
+    const placeholder = if (self.mode == .references) (if (self.related) translate(.filter_related_definitions_or_paths) else translate(.filter_references_by_path)) else if (search) (if (w >= 435) translate(.search_files_symbols_or_actions) else translate(.search_action)) else if (go) translate(.enter_a_line_number) else if (self.mode == .commands) translate(.type_a_command) else if (self.mode == .tabs) translate(.find_a_tab_or_panel) else translate(.enter_a_file_name_or_path);
     var input_end = right(b) - 61;
     if (search) {
-        const label = c.tr("在搜索面板中查看");
+        const label = translate(.open_in_search_panel);
         const width = @ceil(c.font(.ui, 12.6).width(label)) + 43;
         const full = w >= width + 353;
         const button = rect(input_end - (if (full) width else 30), b.y + 11, if (full) width else 30, 30);
@@ -451,11 +455,11 @@ fn palette(self: *Overlay, c: Canvas, ws: *Workspace, reveal: f32) !void {
                 const icon = Icons.document(c.list.theme, doc);
                 try c.icon(rect(row.x + 7, row.y, 24, row.height), icon.kind, 15, icon.color);
                 try fileTitle(c, rect(row.x + 40, row.y, row.width - 108, row.height), doc.name(), if (ws.multiple()) ws.relative(doc.path) else "", colors.ink, c.tone(0xb3bac6, 0x475569));
-                try c.label(rect(right(row) - 63, row.y, 60, row.height), c.tr("已打开"), 11.6, if (hot) c.tone(0xe0eafa, 0x183858) else c.tone(0xb3bac6, 0x475569));
+                try c.label(rect(right(row) - 63, row.y, 60, row.height), translate(.open), 11.6, if (hot) c.tone(0xe0eafa, 0x183858) else c.tone(0xb3bac6, 0x475569));
             },
             .dock => |d| {
                 try c.icon(rect(row.x + 7, row.y, 24, row.height), d.tab.icon(), 15, c.list.theme.iconColor(d.tab.icon()));
-                try c.label(rect(row.x + 40, row.y, row.width - 48, row.height), c.tr(d.tab.label()), 13, colors.ink);
+                try c.label(rect(row.x + 40, row.y, row.width - 48, row.height), d.tab.label(), 13, colors.ink);
             },
             .entry => |idx| {
                 const e = ws.entries()[idx];
@@ -467,7 +471,7 @@ fn palette(self: *Overlay, c: Canvas, ws: *Workspace, reveal: f32) !void {
         }
     }
     try highlight.paint();
-    if (self.count == 0 and !go) try c.center(rect(b.x, b.y + 58 + extra, w, f(slots) * step), c.tr("没有匹配项"), 13, c.tone(0xb3bac6, 0x475569));
+    if (self.count == 0 and !go) try c.center(rect(b.x, b.y + 58 + extra, w, f(slots) * step), sharedText(.no_matches), 13, c.tone(0xb3bac6, 0x475569));
 }
 fn findBar(self: *Overlay, c: Canvas, editor: ui.Rect, offset: f32) !void {
     const colors = c.colors();
@@ -477,9 +481,9 @@ fn findBar(self: *Overlay, c: Canvas, editor: ui.Rect, offset: f32) !void {
     try c.popup(b);
     _ = try c.hit(b, .block, "");
     try c.icon(rect(b.x + 10, b.y, 20, b.height), .search, 15, c.list.theme.iconColor(.search));
-    try self.inputField(c, rect(b.x + 36, b.y, b.width - 170, b.height), c.tr("在文件中查找"));
+    try self.inputField(c, rect(b.x + 36, b.y, b.width - 170, b.height), translate(.find_in_file));
     try c.code(rect(right(b) - 122, b.y, 33, b.height), try c.format("{d}", .{self.matches}), 12, if (self.len > 0 and self.matches == 0) colors.red else colors.sub);
-    try c.tool(rect(right(b) - 91, b.y + 8, 26, 27), .cmd(.find_prev), .up, c.tr("上一个   Shift + Enter"), false);
-    try c.tool(rect(right(b) - 64, b.y + 8, 26, 27), .cmd(.find_next), .down, c.tr("下一个   Enter"), false);
-    try c.flatTool(rect(right(b) - 33, b.y + 8, 26, 27), .cmd(.dismiss), .close, c.tr("关闭   Esc"), false);
+    try c.tool(rect(right(b) - 91, b.y + 8, 26, 27), .cmd(.find_prev), .up, translate(.previous_shift_enter), false);
+    try c.tool(rect(right(b) - 64, b.y + 8, 26, 27), .cmd(.find_next), .down, translate(.next_enter), false);
+    try c.flatTool(rect(right(b) - 33, b.y + 8, 26, 27), .cmd(.dismiss), .close, sharedText(.close_esc), false);
 }

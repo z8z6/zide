@@ -104,6 +104,7 @@ pub const Action = union(enum) {
     entry: usize,
     symbol: usize,
     mark: usize,
+    remove_mark: usize,
     issue: usize,
     refresh_problems,
     problems_scroll,

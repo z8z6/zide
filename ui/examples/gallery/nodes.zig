@@ -1,4 +1,5 @@
 //! A small graph built solely from library nodes, hit tests and cable primitives.
+const translate = @import("strings.zig").tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const types = @import("types.zig");
@@ -55,30 +56,30 @@ pub fn paint(self: *Demo, c: types.Canvas, area: ui.Rect) !void {
     const origin = ui.Point{ .x = ui.cx(b) + self.pan.x, .y = ui.cy(b) + self.pan.y };
     if (self.grid) try Node.grid(surface, b, origin, 18 * s);
     const nodes = [_]Node{
-        .{ .title = c.tr("每帧更新"), .badge = ui.rgb(0xff4048), .scale = s, .outputs = &.{
+        .{ .title = translate(.every_frame), .badge = ui.rgb(0xff4048), .scale = s, .outputs = &.{
             .{ .shape = .flow, .connected = true },
-            .{ .label = c.tr("帧间隔"), .color = green, .connected = true },
+            .{ .label = translate(.delta_time), .color = green, .connected = true },
         } },
         .{
-            .title = c.tr("计算转角"),
+            .title = translate(.calculate_angle),
             .icon = .function,
             .accent = ui.rgb(0x187950),
             .scale = s,
             .inputs = &.{
-                .{ .label = c.tr("间隔"), .color = green, .connected = true },
-                .{ .label = c.tr("角速度"), .color = green },
+                .{ .label = translate(.delta), .color = green, .connected = true },
+                .{ .label = translate(.angular_speed), .color = green },
             },
-            .outputs = &.{.{ .label = c.tr("角度"), .color = green, .connected = true }},
+            .outputs = &.{.{ .label = translate(.angle), .color = green, .connected = true }},
         },
         .{
-            .title = c.tr("应用旋转"),
+            .title = translate(.apply_rotation),
             .icon = .cube,
             .accent = ui.rgb(0x1c63b0),
             .scale = s,
             .inputs = &.{
                 .{ .shape = .flow, .connected = true },
-                .{ .label = c.tr("角度"), .color = green, .connected = true },
-                .{ .label = c.tr("目标"), .color = blue },
+                .{ .label = translate(.angle), .color = green, .connected = true },
+                .{ .label = translate(.target), .color = blue },
             },
             .outputs = &.{.{ .shape = .flow }},
         },
@@ -107,9 +108,9 @@ pub fn paint(self: *Demo, c: types.Canvas, area: ui.Rect) !void {
         const i = if (index < count) index else self.selected orelse break;
         const box = boxes[i];
         const pin = nodes[i].hitPin(box, c.controls.pointer);
-        const heat = try surface.hit(box, .{ .node = i }, if (pin) |port| if (port.side == .input) c.tr("输入端口") else c.tr("输出端口") else "");
+        const heat = try surface.hit(box, .{ .node = i }, if (pin) |port| if (port.side == .input) translate(.input) else translate(.output) else "");
         try nodes[i].paint(surface, box, .{ .hover = heat, .selected = self.selected == i, .hot_pin = pin });
     }
-    try surface.textButton(ui.rect(ui.right(b) - 110, b.y + 12, 98, 29), .reset_nodes, .{ .icon = .crosshair, .label = c.tr("还原布局") });
+    try surface.textButton(ui.rect(ui.right(b) - 110, b.y + 12, 98, 29), .reset_nodes, .{ .icon = .crosshair, .label = translate(.reset_layout) });
     try surface.code(ui.rect(b.x + 15, ui.bottom(b) - 32, 90, 23), try c.format("{d}%", .{ui.index(self.zoom * 100 + 0.5)}), 12, c.colors().sub);
 }

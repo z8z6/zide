@@ -49,7 +49,7 @@ pub fn Desktop(comptime Model: type, comptime AppAction: type) type {
             pub fn present(self: *Popup, width: u32, height: u32, now: f32, background: ui.Color) !void {
                 const s = &self.surface;
                 s.controls.update(s.controls.pointer, now);
-                if (try s.renderer.draw(width, height, s.scale, now, background, s.list.commands.items)) s.request();
+                if (try s.present(width, height, now, background)) s.request();
             }
         };
 

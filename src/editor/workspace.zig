@@ -10,6 +10,7 @@ const Workspace = @This();
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 pub const Folders = @import("folders.zig");
+pub const Bookmarks = @import("bookmarks.zig");
 pub const Entry = FileIndex.Entry;
 
 allocator: Allocator,
@@ -23,6 +24,7 @@ matching: @import("../matching.zig") = .{},
 /// Both absolute paths belong to the process arena, not a mutable folder list.
 cache_override: ?struct { root: []const u8, dir: []const u8 } = null,
 tabs: std.ArrayList(Doc) = .empty,
+bookmarks: Bookmarks = .{},
 active: usize = 0,
 /// A requested file can fail before the window can display a notification.
 initial_issue: ?error{UnsupportedFileFormat} = null,
@@ -124,6 +126,7 @@ pub fn deinit(self: *Workspace) void {
     self.backend.deinit();
     for (self.tabs.items) |*tab| tab.deinit();
     self.tabs.deinit(self.allocator);
+    self.bookmarks.deinit(self.allocator);
     self.files.deinit(self.allocator);
     self.folders.deinit(self.allocator);
 }
@@ -170,8 +173,11 @@ pub fn adopt(self: *Workspace, doc_value: Doc) !void {
     errdefer tab.deinit();
     if (self.tabs.items.len >= max_documents) return error.TooManyTabs;
     try self.tabs.ensureUnusedCapacity(self.allocator, 1);
+    try Bookmarks.attach(self, &tab);
     const saving = if (self.remote()) |r| self.tabs.items.len != 0 and r.saving(self.doc().uid) else false;
-    if (!saving and self.tabs.items.len == 1 and self.doc().untitled and !self.doc().dirty() and self.doc().history.items.len == 0) {
+    if (!saving and self.tabs.items.len == 1 and self.doc().untitled and !self.doc().pinned and
+        self.doc().bookmarks.items.len == 0 and !self.doc().dirty() and self.doc().history.items.len == 0)
+    {
         self.doc().deinit();
         self.tabs.clearRetainingCapacity();
     }
@@ -223,6 +229,7 @@ pub fn activeAfterClose(active: usize, removed: usize, old_len: usize) usize {
 /// Caller handles the save/discard decision before releasing a document.
 pub fn close(self: *Workspace, index: usize) !void {
     if (self.tabs.items[index].start_page) return;
+    try Bookmarks.detach(self, &self.tabs.items[index]);
     const next = activeAfterClose(self.active, index, self.tabs.items.len);
     if (self.tabs.items.len == 1) try self.startPage();
     var tab = self.tabs.orderedRemove(index);
@@ -375,6 +382,72 @@ test "closing a tab preserves unrelated unsaved documents" {
     try std.testing.expectEqual(1, ws.tabs.items.len);
     try std.testing.expectEqualStrings("sample.cpp", ws.doc().name());
     try std.testing.expect(!ws.doc().untitled and !ws.doc().start_page);
+}
+
+test "workspace bookmarks survive closing, restarting, editing and removing the last mark" {
+    const t = std.testing;
+    const a = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "one");
+    try tmp.dir.createDirPath(io, "二");
+    const first = "one/main.zig";
+    const second = "二/main.zig";
+    for ([_][]const u8{ first, second }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "// first\n// second\n// third\n" });
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const g = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", g);
+    const x = try tmp.dir.realPathFileAlloc(io, first, g);
+    const y = try tmp.dir.realPathFileAlloc(io, second, g);
+    const config = try std.fs.path.join(g, &.{ root, ".zide", "bookmarks.json" });
+    {
+        var ws = try Workspace.fromPaths(a, io, &.{root});
+        defer ws.deinit();
+        try ws.open(x);
+        try ws.doc().toggleMark(1);
+        try ws.open(y);
+        try ws.doc().toggleMark(2);
+        try t.expectEqualStrings(x, Bookmarks.target(&ws, 0).?.path);
+        try t.expectEqualStrings(y, Bookmarks.target(&ws, 1).?.path);
+        try ws.close(0);
+        try ws.close(0);
+        try t.expect(ws.doc().start_page);
+        try t.expect(Bookmarks.target(&ws, 0).?.tab == null);
+        try Bookmarks.save(&ws, config);
+        const saved = try tmp.dir.readFileAlloc(io, ".zide/bookmarks.json", g, .limited(1024));
+        try t.expect(std.mem.find(u8, saved, "// second") == null);
+    }
+    {
+        var ws = try Workspace.fromPaths(a, io, &.{root});
+        defer ws.deinit();
+        try ws.open(y);
+        try Bookmarks.load(&ws, config);
+        try t.expectEqualSlices(usize, &.{2}, ws.doc().bookmarks.items);
+        const closed = Bookmarks.target(&ws, 1).?;
+        try t.expect(ws.folders.equal(x, closed.path));
+        try ws.open(closed.path);
+        try t.expectEqualSlices(usize, &.{1}, ws.doc().bookmarks.items);
+        try ws.doc().insert("// new\n");
+        Bookmarks.observe(&ws, ws.doc(), 5);
+        try t.expect(ws.bookmarks.dirty);
+        try t.expectEqualSlices(usize, &.{2}, ws.doc().bookmarks.items);
+        try ws.close(0);
+        try Bookmarks.remove(&ws, 1);
+        try Bookmarks.remove(&ws, 0);
+        try t.expect(Bookmarks.target(&ws, 0) == null);
+        try Bookmarks.save(&ws, config);
+    }
+    var ws = try Workspace.fromPaths(a, io, &.{root});
+    defer ws.deinit();
+    try Bookmarks.load(&ws, config);
+    try t.expect(Bookmarks.target(&ws, 0) == null);
+    try ws.newDraft(.markdown);
+    ws.doc().pinned = true;
+    try ws.open(x);
+    try t.expectEqual(2, ws.tabs.items.len);
+    try t.expect(ws.tabs.items[0].pinned);
 }
 
 test "multiple folders keep drafts, index nested roots once and round-trip a portable workspace" {

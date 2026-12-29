@@ -1,5 +1,6 @@
 //! Translate command failures into localized history entries. The workbench
 //! decides which window presents an entry. This module has no window state.
+const translate = @import("../strings.zig").tr;
 const std = @import("std");
 const messages = @import("../strings.zig").catalog;
 const History = @import("zide_ui").components.Notifications;
@@ -55,7 +56,7 @@ pub fn push(history: *History, err: anyerror) *const Message {
         error.FileChanged => failure(history, "文件已被其他程序修改，未覆盖。请另存为新文件或重新打开"),
         error.PathAlreadyExists => failure(history, "文件已存在，请使用其他名称"),
         error.SelectRemoteFile => info(history, "请在文件浏览器单击选择一个远程文件"),
-        error.RemoteFileOpen => info(history, "请先关闭该文件的编辑标签"),
+        error.RemoteFileOpen, error.FileOpenInEditor => info(history, "请先关闭该文件的编辑标签"),
         error.RemoteZigRequired => info(history, "请打开远程 Zig 文件"),
         error.NoDefinition => info(history, "ZLS 未找到定义"),
         error.LanguageServerUnavailable => failure(history, "请确认远端已安装与 Zig 版本匹配的 ZLS"),
@@ -119,7 +120,7 @@ test "command errors distinguish guidance from failures and preserve unexpected 
     try std.testing.expect(push(&history, error.InvalidLanguageSettings).failed);
     const unsupported = push(&history, error.UnsupportedFileFormat);
     try std.testing.expect(unsupported.failed);
-    try std.testing.expectEqualStrings(@import("interface.zig").i18n.text("不支持的格式"), unsupported.text());
+    try std.testing.expectEqualStrings(translate(.unsupported_format), unsupported.text());
     const unknown = push(&history, error.UnexpectedCommandError);
     try std.testing.expect(unknown.failed);
     try std.testing.expect(std.mem.find(u8, unknown.text(), "UnexpectedCommandError") != null);

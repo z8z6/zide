@@ -1,5 +1,7 @@
 //! Visual layout of the project wizard. All paths come from the template
 //! manifest, including the entry file that will be opened in the new layer.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Popup = UI.components.popup;
@@ -85,17 +87,17 @@ fn fields(self: *Wizard, c: C, b: R, compact: bool) !void {
     const name = rect(b.x + lead, b.y, b.width - lead, h);
     const path = rect(name.x, b.y + h + gap, name.width - h - 5, h);
     const button = rect(right(path) + 5, path.y, h, h);
-    try c.fittedTitle(rect(b.x, name.y, lead - 5, h), c.tr(if (b.width < 300) "名称" else "项目名称"), 12.5, .ui, colors.sub);
-    try c.fittedTitle(rect(b.x, path.y, lead - 5, h), c.tr("位置"), 12.5, .ui, colors.sub);
+    try c.fittedTitle(rect(b.x, name.y, lead - 5, h), translate(if (b.width < 300) .name else .project_name), 12.5, .ui, colors.sub);
+    try c.fittedTitle(rect(b.x, path.y, lead - 5, h), translate(.location), 12.5, .ui, colors.sub);
     try self.name.paint(c, name, .{ .focused = self.focus == .name, .invalid = self.validation.invalid == .name });
     const destination = try self.destination(c.scratch);
     try self.path.paintWithSuffix(c, path, .{
         .focused = self.focus == .path,
         .invalid = self.validation.invalid == .path,
     }, destination[self.path.value().len..]);
-    _ = try c.hit(name, .name, c.tr("项目名称"));
+    _ = try c.hit(name, .name, translate(.project_name));
     _ = try c.hit(path, .path, destination);
-    var state = try c.state(button, Wizard.browse, c.tr("选择父目录"));
+    var state = try c.state(button, Wizard.browse, translate(.select_parent_folder));
     state.focused = self.focus == .browse;
     const face = try ui.Keycap.surface(c, button.inset(1), .tool(c, false), state);
     try c.icon(face, .folder_open, 16, c.list.theme.iconColor(.folder_open));
@@ -119,7 +121,7 @@ fn preview(self: *Wizard, c: C, r: R, t: catalog.Template) !void {
     var y = r.y + if (full) @as(f32, 9) else 4;
     if (full) {
         try area.icon(rect(x, y, 19, h), .folder_open, 16, c.list.theme.iconColor(.folder_open));
-        try area.fittedTitle(rect(x + 25, y, r.width - 2 * pad - 28, h), if (self.name.value().len == 0) c.tr("项目名称") else self.name.value(), 13, .strong, colors.ink);
+        try area.fittedTitle(rect(x + 25, y, r.width - 2 * pad - 28, h), if (self.name.value().len == 0) translate(.project_name) else self.name.value(), 13, .strong, colors.ink);
         x += 19;
         y += h;
     }
@@ -144,7 +146,7 @@ fn preview(self: *Wizard, c: C, r: R, t: catalog.Template) !void {
             const tint = c.list.theme.iconGroupColor(.execution);
             const tag = rect(right(r) - pad - 48, y + (h - 18) / 2, 48, 18);
             try area.fill(tag, ui.alpha(tint, 0.12), 5);
-            try area.center(tag, c.tr("入口"), 10.8, tint);
+            try area.center(tag, translate(.entry), 10.8, tint);
         }
         y += h;
     }
@@ -189,8 +191,8 @@ pub fn draw(self: *Wizard, c: C, b: R) !void {
     const w = right(b) - x - pad;
     try c.dialogSurface(b, 5);
     try c.icon(rect(b.x + 15, b.y + 7, 23, 26), .folder, 18, c.list.theme.iconColor(.folder));
-    try c.strong(rect(b.x + 44, b.y + 4, 174, 32), c.tr("新建项目"), 14.5, colors.ink);
-    try c.flatTool(rect(right(b) - 38, b.y + 7, 26, 26), .close, .close, c.tr("取消"), false);
+    try c.strong(rect(b.x + 44, b.y + 4, 174, 32), translate(.new_project), 14.5, colors.ink);
+    try c.flatTool(rect(right(b) - 38, b.y + 7, 26, 26), .close, .close, sharedText(.cancel), false);
     const body = rect(b.x, b.y + title, b.width, b.height - title - foot);
     try c.fill(body, colors.surface, 0);
     try c.fill(rect(body.x, body.y, left, body.height), ui.mix(colors.surface, colors.bar, 0.54), 0);
@@ -207,7 +209,7 @@ pub fn draw(self: *Wizard, c: C, b: R) !void {
     try fields(self, c, rect(x, y, w, if (compact) 58 else 71), compact);
     y += if (compact) @as(f32, 66) else 86;
     if (bottom(body) - y > 143) {
-        try c.strong(rect(x, y, w, 22), c.tr("项目文件"), 12.7, colors.sub);
+        try c.strong(rect(x, y, w, 22), translate(.project_files), 12.7, colors.sub);
         y += 27;
     }
     const suggest = t.command.len > 0 and bottom(body) - y > 208 and w > 286;
@@ -222,6 +224,6 @@ pub fn draw(self: *Wizard, c: C, b: R) !void {
     const cy = bottom(body) + foot / 2;
     const accept = rect(right(b) - 111, cy - 15, 96, 30);
     const cancel = rect(accept.x - 87, accept.y, 78, 30);
-    try Popup.button(c, cancel, .cancel, c.tr("取消"), false, false, self.focus == .cancel);
-    try Popup.button(c, accept, .accept, c.tr("创建项目"), true, false, self.focus == .create);
+    try Popup.button(c, cancel, .cancel, sharedText(.cancel), false, false, self.focus == .cancel);
+    try Popup.button(c, accept, .accept, translate(.create_project), true, false, self.focus == .create);
 }

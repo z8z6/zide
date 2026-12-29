@@ -1,6 +1,7 @@
 //! A single scrollable, searchable table surface for non-section views.
 //! The query and row selection belong to the workbench. The byte model
 //! remains unaware of fonts, widgets and window focus.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const UI = @import("zide_ui");
@@ -162,11 +163,11 @@ fn queryBar(self: *Tables, c: ui.Canvas, box: ui.Rect, links: *const Links) !voi
     state.focused = self.focused;
     try self.box.paint(c, field, state);
     const clear = self.box.clearBounds(field);
-    if (!clear.empty()) _ = try c.hit(clear, a(.clear_query), c.tr("清空搜索"));
+    if (!clear.empty()) _ = try c.hit(clear, a(.clear_query), translate(.clear_search));
     if (self.library) |lib| if (lib < links.libraries.items.len) {
         const p = c.colors();
         const r = rect(field.x, bottom(field) + 4, box.width - 12, 22);
-        const hit = try c.hit(r, a(.all_symbols), c.tr("显示全部符号"));
+        const hit = try c.hit(r, a(.all_symbols), translate(.show_all_symbols));
         try c.fill(r, ui.alpha(p.sky, 0.10 + 0.06 * hit), 5);
         try c.icon(rect(r.x + 4, r.y, 22, 22), .funnel, 13, p.sky);
         try c.fittedTitle(rect(r.x + 28, r.y, r.width - 55, 22), links.libraries.items[lib].name, 11.5, .code, p.sub);
@@ -215,10 +216,10 @@ pub fn paint(self: *Tables, id: u64, model: *Binary, c: ui.Canvas, b: ui.Rect, k
     const head = rect(b.x, y, b.width, 25);
     try c.fill(head, ui.alpha(p.ink, 0.045), 0);
     const count_text = if (kind == .symbols and count != links.symbols.items.len)
-        try c.format("{s}   {d} / {d}", .{ kind.title(c), count, links.symbols.items.len })
+        try c.format("{s}   {d} / {d}", .{ kind.title(), count, links.symbols.items.len })
     else
-        try c.format("{s}   {d}", .{ kind.title(c), count });
-    const warning = if (info.limited or (table and links.limited)) c.tr("已达到显示上限") else if (info.malformed or (table and links.malformed)) c.tr("无法完整读取表") else "";
+        try c.format("{s}   {d}", .{ kind.title(), count });
+    const warning = if (info.limited or (table and links.limited)) translate(.display_limit_reached) else if (info.malformed or (table and links.malformed)) translate(.incomplete_table) else "";
     const label = if (warning.len != 0) try c.format("{s}    ·    {s}", .{ count_text, warning }) else count_text;
     const columns = Columns.layout(rect(b.x + 3, y, b.width - 14, 25), kind);
     const headings = columns.wide and warning.len == 0;
@@ -288,15 +289,15 @@ const Columns = struct {
     fn paintHeader(self: Columns, c: ui.Canvas, r: ui.Rect, info: *const Binary.Info, kind: Kind) !void {
         const color = c.colors().muted;
         const detail = switch (kind) {
-            .libraries => c.tr("类型与文件偏移"),
-            .symbols => c.tr("类型与来源"),
-            .segments => try c.format("{s}    VA    {s}", .{ c.tr("权限"), c.tr("内存大小") }),
-            else => try c.format("RVA    {s}", .{c.tr("文件大小")}),
+            .libraries => translate(.type_and_file_offset),
+            .symbols => translate(.type_and_source),
+            .segments => try c.format("{s}    VA    {s}", .{ translate(.permissions), translate(.memory_size) }),
+            else => try c.format("RVA    {s}", .{translate(.file_size)}),
         };
         const value = switch (kind) {
-            .libraries => c.tr("导入符号"),
-            .symbols => if (info.format == .archive) c.tr("文件偏移") else if (info.kind == .object) c.tr("节内偏移") else if (info.image_base != null) (if (info.symbol_count == 0) "RVA" else c.tr("地址")) else "VA",
-            else => c.tr("文件偏移"),
+            .libraries => translate(.imported_symbols),
+            .symbols => if (info.format == .archive) translate(.file_offset) else if (info.kind == .object) translate(.section_offset) else if (info.image_base != null) (if (info.symbol_count == 0) "RVA" else translate(.address)) else "VA",
+            else => translate(.file_offset),
         };
         try c.fittedTitle(rect(self.detail_x, r.y, self.value_x - self.detail_x - 8, r.height), detail, 11, .ui, color);
         const v = rect(self.value_x, r.y, self.value_width, r.height);
@@ -329,7 +330,7 @@ const Row = struct {
         }
         const value = rect(end, r.y + (h - 21) / 2, col, 21);
         if (kind == .libraries and self.members) {
-            const heat = try c.hit(value, a(.{ .members = i }), c.tr("查看导入符号"));
+            const heat = try c.hit(value, a(.{ .members = i }), translate(.show_imported_symbols));
             try c.fill(value, ui.alpha(p.sky, 0.09 + 0.09 * heat), 5);
             try c.icon(rect(right(value) - 22, value.y, 19, 21), .right, 12, p.sky);
             try c.center(rect(value.x, value.y, col - 16, 21), self.value, 11.5, p.sky);
@@ -344,7 +345,7 @@ fn symbolName(c: ui.Canvas, bin: *const Binary, sym: *const Links.Symbol) ![]con
     if (sym.name.len > 0) return sym.name;
     if (sym.ordinal != Links.none) return c.format("#{d}", .{sym.ordinal});
     if (bin.info.sectionById(sym.section)) |s| return s.name();
-    return c.tr("无名称");
+    return translate(.unnamed);
 }
 
 fn symbolIcon(role: ?Role) ui.Icon {
@@ -413,7 +414,7 @@ fn linkDetails(c: ui.Canvas, foot: ui.Rect, bin: *const Binary, kind: Kind, inde
         meta = lib.kind.label();
         record = lib.record;
         destination = lib.target;
-        if (lib.address) |rva| source = try c.format("IAT  0x{X}    {s}  {d}", .{ rva, c.tr("导入符号"), lib.count });
+        if (lib.address) |rva| source = try c.format("IAT  0x{X}    {s}  {d}", .{ rva, translate(.imported_symbols), lib.count });
     } else {
         if (index >= links.symbols.items.len) return;
         const s = &links.symbols.items[index];
@@ -428,12 +429,12 @@ fn linkDetails(c: ui.Canvas, foot: ui.Rect, bin: *const Binary, kind: Kind, inde
     }
     try c.fill(foot, ui.alpha(p.sub, 0.047), 0);
     try c.hline(foot.x, foot.y, foot.width, p.line);
-    const lines = [_][]const u8{ label, meta, source, try c.format("{s}  0x{X}    ·    {s}  0x{X}", .{ c.tr("文件偏移"), destination, c.tr("表项"), record }) };
+    const lines = [_][]const u8{ label, meta, source, try c.format("{s}  0x{X}    ·    {s}  0x{X}", .{ translate(.file_offset), destination, translate(.table_entry), record }) };
     for (lines, 0..) |text, i| {
         const line = rect(foot.x + 10, foot.y + 3 + f(i) * 19, foot.width - if (i == 0) (if (code != null) @as(f32, 80) else 52) else 20, 19);
         try c.fittedTitle(line, text, if (i == 0) 12 else 11, .code, if (i == 0) p.ink else if (i == 1) p.sub else p.muted);
         _ = try c.hit(line, .block, text);
     }
-    if (code) |at| try c.flatTool(rect(right(foot) - 63, foot.y + 2, 26, 22), a(.{ .code = at }), .instructions, c.tr("打开文件反汇编"), false);
-    try c.flatTool(rect(right(foot) - 35, foot.y + 2, 26, 22), a(.{ .record = record }), .crosshair, c.tr("跳转至表项"), false);
+    if (code) |at| try c.flatTool(rect(right(foot) - 63, foot.y + 2, 26, 22), a(.{ .code = at }), .instructions, translate(.open_file_disassembly), false);
+    try c.flatTool(rect(right(foot) - 35, foot.y + 2, 26, 22), a(.{ .record = record }), .crosshair, translate(.go_to_table_record), false);
 }

@@ -17,6 +17,7 @@ pub const Entry = struct {
     root_id: usize,
     depth: usize,
     folder: bool,
+    remote_size: ?u64 = null,
     expanded: bool = false,
     /// Exclusive end of this subtree in depth-first order.
     subtree_end: usize = 0,
@@ -346,7 +347,7 @@ pub fn mount(self: *Index, a: Allocator, root: []const u8, sensitive: bool, tree
         const slot = try next.by_path.getOrPutContext(a, full, next.context);
         if (slot.found_existing) return error.InvalidRemoteTree;
         slot.value_ptr.* = id;
-        next.list.appendAssumeCapacity(.{ .path = full, .parent = parent, .folder = source.folder, .depth = depth, .root_id = 0, .expanded = expanded and source.folder });
+        next.list.appendAssumeCapacity(.{ .path = full, .parent = parent, .folder = source.folder, .remote_size = if (source.folder) null else source.size, .depth = depth, .root_id = 0, .expanded = expanded and source.folder });
         if (source.folder) parents[depth] = id;
         level = depth + @as(usize, @intFromBool(source.folder));
     }

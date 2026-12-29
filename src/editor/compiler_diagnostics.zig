@@ -2,7 +2,7 @@
 //! paths are owned here; message text borrows the corresponding log line.
 const std = @import("std");
 const Workspace = @import("workspace.zig");
-const Problem = @import("problem_scan.zig").Problem;
+const Problem = @import("problem.zig");
 const Severity = @FieldType(Problem, "severity");
 const Index = @This();
 const Allocator = std.mem.Allocator;

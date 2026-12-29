@@ -56,6 +56,7 @@ const source =
 
 var stage: usize = 0;
 var focus_step: u8 = 0;
+var ime_step: u8 = 0;
 var next: f32 = 0;
 var last: f32 = 0;
 var original_width: usize = 0;
@@ -221,6 +222,53 @@ fn checkFailedPreferences(app: *App) !void {
     }
 }
 
+/// Exercise the native composition lifecycle on this HWND only. Inject the
+/// transient string and result without changing the user's keyboard layout.
+fn checkPreedit(app: *App) !bool {
+    const s = &app.desk.main;
+    const hwnd = s.window.hwnd;
+    const ime = &s.window.ime;
+    const doc = app.layer.ws.doc();
+    const view = &app.layer.view;
+    const start = doc.at(7, 14);
+    switch (ime_step) {
+        0 => {
+            doc.select(start, start + "scaled".len);
+            _ = api.SendMessageW(hwnd, api.WM_IME_STARTCOMPOSITION, 0, 0);
+            if (!ime.active) return error.InlineImeNotClaimed;
+            try ime.setPreedit(std.unicode.utf8ToUtf16LeStringLiteral("zhongwen"), 5);
+        },
+        1 => {
+            if (!events.drawnText(s, "zhongwen")) return error.PreeditNotDrawn;
+            if (doc.dirty() or !std.mem.eql(u8, doc.selection(), "scaled") or
+                !std.mem.eql(u8, doc.text(), source)) return error.PreeditModifiedSource;
+            const at = events.codePoint(app, start);
+            const x = at.x + (5 - 0.82) * view.cell;
+            const y = at.y - view.line_height * 0.5;
+            try events.checkInputCaret(s, ui.rect(x - 1, y - 1, 2, 2));
+            _ = api.SendMessageW(hwnd, api.WM_IME_ENDCOMPOSITION, 0, 0);
+            if (ime.active or ime.preview() != null or doc.dirty() or
+                !std.mem.eql(u8, doc.selection(), "scaled")) return error.PreeditCancel;
+            _ = api.SendMessageW(hwnd, api.WM_IME_STARTCOMPOSITION, 0, 0);
+            try events.send(s, .{ .ime_commit = "中文" });
+            _ = api.SendMessageW(hwnd, api.WM_IME_ENDCOMPOSITION, 0, 0);
+            if (!std.mem.eql(u8, doc.line(7), "        const 中文 = linear * @as(Color, @splat(exposure));"))
+                return error.PreeditCommit;
+            try doc.undo(false);
+            if (doc.dirty() or !std.mem.eql(u8, doc.text(), source)) return error.PreeditUndo;
+            doc.move(start, false);
+        },
+        else => {
+            if (events.drawnText(s, "zhongwen")) return error.StalePreedit;
+            std.debug.print("Inline IME preview, cursor, cancel, commit and single undo OK\n", .{});
+            return true;
+        },
+    }
+    ime_step += 1;
+    s.request();
+    return false;
+}
+
 pub fn exercise(app: *App, resize: anytype) !void {
     const now = app.time();
     if (now < next) return;
@@ -374,7 +422,10 @@ pub fn exercise(app: *App, resize: anytype) !void {
             try events.send(s, .pointer_left);
         },
         6 => {
+            if (!try checkPreedit(app)) return;
             try checkArrows(app, false);
+            const at = view.popupOrigin(doc);
+            try events.checkInputCaret(s, ui.rect(at.x - 1, at.y - view.line_height - 1, 2, 2));
             try snapshot(app, "editor-wrapped-tabs");
             const lane = view.foldColumn();
             // Enter over an ordinary line, not over an existing arrow.
@@ -416,6 +467,8 @@ pub fn exercise(app: *App, resize: anytype) !void {
         },
         11 => {
             if (doc.wrapping.width >= original_width or view.max_x != 0 or doc.location().row != 7) return error.BadResize;
+            const at = view.popupOrigin(doc);
+            try events.checkInputCaret(s, ui.rect(at.x - 1, at.y - view.line_height - 1, 2, 2));
             try events.key(s, 0xdb, .{ .control = true, .shift = true });
         },
         12 => {
@@ -783,6 +836,7 @@ pub fn exercise(app: *App, resize: anytype) !void {
             const o = &app.overlay;
             if (o.mode != .search or o.scope != .files or o.count <= 10 or o.selected != 1) return error.BadGlobalSearch;
             if (o.bounds.width < 740 or o.bounds.height < 510) return error.SearchTooSmall;
+            try events.checkInputCaret(s, o.bounds);
             try snapshot(app, "search-everywhere");
             const count = o.count;
             try events.click(s, try events.target(s, .cmd(.search_panel)));
@@ -792,6 +846,7 @@ pub fn exercise(app: *App, resize: anytype) !void {
         47 => {
             const search = &layer.search_panel;
             if (!dock.isActive(.search_panel) or !app.searchFocused() or search.scroll.excess <= 0) return error.SearchNotDocked;
+            try events.checkInputCaret(s, layer.frame.body(.search_panel));
             try snapshot(app, "search-panel");
             try events.wheel(s, .{ .x = ui.cx(search.scroll.view), .y = ui.cy(search.scroll.view) }, -120);
             if (search.scroll.offset <= 0) return error.SearchWheel;
@@ -820,9 +875,26 @@ pub fn exercise(app: *App, resize: anytype) !void {
             try events.click(s, try events.target(s, .{ .status = .search_panel }));
         },
         51 => {
-            if (!app.searchFocused() or !std.mem.eql(u8, layer.search_panel.box.value(), "spectrum.zig")) return error.SearchLostOnReopen;
+            if (!app.searchFocused() or !std.mem.eql(u8, layer.search_panel.box.value(), "spectrum.zig")) {
+                std.debug.print("Reopened search: active {}, focused {}, window {}, query [{s}]\n", .{ dock.isActive(.search_panel), layer.search_panel.focused, s.focused, layer.search_panel.box.value() });
+                return error.SearchLostOnReopen;
+            }
+            try events.checkInputCaret(s, layer.frame.body(.search_panel));
             try events.click(s, try events.target(s, .{ .search_item = .clear }));
             if (layer.search_panel.box.value().len != 0 or layer.search_panel.results.len < 10) return error.SearchDidNotClear;
+            // Deliver committed IME text through the real Unicode window
+            // procedure, without changing the user's keyboard layout.
+            _ = api.SendMessageW(s.window.hwnd, api.WM_IME_CHAR, '中', 1);
+            _ = api.SendMessageW(s.window.hwnd, api.WM_IME_CHAR, '文', 1);
+        },
+        52 => {
+            // Check after the message queue has drained so duplicates count too.
+            if (!std.mem.eql(u8, layer.search_panel.box.value(), "中文")) {
+                std.debug.print("IME commit yielded [{s}], search focus {}\n", .{ layer.search_panel.box.value(), app.searchFocused() });
+                return error.WrongImeCommit;
+            }
+            try events.checkInputCaret(s, layer.frame.body(.search_panel));
+            std.debug.print("WM_IME_CHAR committed Chinese text exactly once OK\n", .{});
             try events.key(s, api.VK_ESCAPE, .{});
             if (app.searchFocused()) return error.SearchFocus;
             const details = try events.target(s, .{ .panel_info = .search });

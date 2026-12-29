@@ -1,4 +1,5 @@
 //! Shared navigation and scrolling for the two language preference panels.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Lang = @import("../../languages/registry.zig").Language;
@@ -45,9 +46,9 @@ test "all language servers and all color schemes are reachable exactly once" {
     }
 }
 
-pub fn title(c: ui.Canvas, lang: ?Lang) []const u8 {
+pub fn title(lang: ?Lang) []const u8 {
     if (lang == .typescript) return "JavaScript / TS";
-    return if (lang) |l| if (l == .plain) c.tr("纯文本") else l.label() else c.tr("通用");
+    return if (lang) |l| if (l == .plain) translate(.plain_text) else l.label() else translate(.common);
 }
 
 pub fn icon(lang: ?Lang) ui.Icon {
@@ -58,8 +59,8 @@ pub fn tint(c: ui.Canvas, lang: ?Lang) ui.Color {
     return c.list.theme.iconColor(icon(lang));
 }
 
-fn navigationLabel(c: ui.Canvas, section: Section, lang: ?Lang) []const u8 {
-    return if (section == .paths and lang == null) c.tr("全局") else title(c, lang);
+fn navigationLabel(section: Section, lang: ?Lang) []const u8 {
+    return if (section == .paths and lang == null) translate(.global) else title(lang);
 }
 
 fn navigationIcon(section: Section, lang: ?Lang) ui.Icon {
@@ -67,7 +68,7 @@ fn navigationIcon(section: Section, lang: ?Lang) ui.Icon {
 }
 
 fn centered(c: ui.Canvas, r: ui.Rect, section: Section, lang: ?Lang, size: f32, ink: ui.Color) !void {
-    const label = navigationLabel(c, section, lang);
+    const label = navigationLabel(section, lang);
     const w = @ceil(c.font(.ui, size).width(label));
     if (w + 20 > r.width) return c.center(r, label, size, ink);
     const x = @floor(ui.cx(r) - (w + 18) / 2);
@@ -93,8 +94,8 @@ pub const List = struct {
                 const i = std.mem.findScalar(?Lang, entries, selected) orelse 0;
                 const prev = groups[(i + groups.len - 1) % groups.len];
                 const next = groups[(i + 1) % groups.len];
-                try c.tool(rect(b.x + 4, y, 26, 24), .{ .language_group = .{ .section = section, .lang = prev } }, .left, navigationLabel(c, section, prev), false);
-                try c.tool(rect(ui.right(b) - 30, y, 26, 24), .{ .language_group = .{ .section = section, .lang = next } }, .right, navigationLabel(c, section, next), false);
+                try c.tool(rect(b.x + 4, y, 26, 24), .{ .language_group = .{ .section = section, .lang = prev } }, .left, navigationLabel(section, prev), false);
+                try c.tool(rect(ui.right(b) - 30, y, 26, 24), .{ .language_group = .{ .section = section, .lang = next } }, .right, navigationLabel(section, next), false);
                 try centered(c, rect(b.x + 31, y, b.width - 62, 24), section, selected, 13, colors.ink);
                 return rect(b.x, b.y + 33, b.width, b.height - 33);
             }
@@ -102,7 +103,7 @@ pub const List = struct {
             var highlight = c.listHighlight(@src(), .{ .gap = 2 });
             for (groups, 0..) |lang, i| {
                 const cell = rect(b.x + 6 + f(i % cols) * w, b.y + 4 + f(i / cols) * 27, w - 2, 25);
-                _ = try c.listItem(&highlight, cell, .{ .language_group = .{ .section = section, .lang = lang } }, navigationLabel(c, section, lang));
+                _ = try c.listItem(&highlight, cell, .{ .language_group = .{ .section = section, .lang = lang } }, navigationLabel(section, lang));
                 if (lang == selected) try c.rowSelection(cell, 4);
                 try centered(c, cell, section, lang, 11.8, if (lang == selected) colors.ink else colors.sub);
             }
@@ -115,7 +116,7 @@ pub const List = struct {
         const nav = rect(b.x, b.y, w, b.height);
         try c.coat(nav, c.tone(0x19191b, 0xeff1f4), 0, 0.6);
         try c.vline(ui.right(nav) - 1, nav.y, nav.height, colors.line);
-        try c.label(rect(nav.x + 16, nav.y + 8, w - 28, 25), c.tr("语言"), 11.5, colors.muted);
+        try c.label(rect(nav.x + 16, nav.y + 8, w - 28, 25), translate(.language), 11.5, colors.muted);
         const view = rect(b.x, b.y + 36, w - 1, b.height - 40);
         const area = c.clipped(view);
         const step = std.math.clamp(@floor(view.height / f(groups.len)), 25, 34);
@@ -131,7 +132,7 @@ pub const List = struct {
             const r = rect(b.x + 6, origin + f(i) * step, w - (if (total > view.height) @as(f32, 18) else 13), step - 2);
             if (ui.bottom(r) <= view.y or r.y >= ui.bottom(view)) continue;
             if (lang == selected) try area.rowSelection(r, 5);
-            const label = navigationLabel(c, section, lang);
+            const label = navigationLabel(section, lang);
             const glyph = navigationIcon(section, lang);
             const heat = try area.listItem(&highlight, r, .{ .language_group = .{ .section = section, .lang = lang } }, label);
             try area.icon(rect(r.x + 6, r.y, 18, r.height), glyph, 15, c.list.theme.iconColor(glyph));

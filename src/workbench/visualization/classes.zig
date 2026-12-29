@@ -1,5 +1,6 @@
 //! Source-level hierarchy with a dependency view available in the same panel.
 //! Hollow triangles point to bases. Teal edges denote interface implementation.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const kit = @import("zide_ui");
@@ -43,7 +44,7 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     const fit = if (horizontal) across else upright;
     const current = cache.current orelse {
         try scene.grid(c, region, 0x10000, 1);
-        return .{ .title = c.tr("类继承图"), .empty = c.tr("当前文件没有类型声明") };
+        return .{ .title = translate(.class_hierarchy), .empty = translate(.no_type_declarations_in_this_file) };
     };
     const scope = 0x10001 + current * 1024 + graph.nodes.len * 2 + @as(usize, @intFromBool(horizontal));
     try scene.grid(c, region, scope, std.math.clamp(fit, 0.62, 1.24));
@@ -56,18 +57,18 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     if (raised < boxes.len) try card(c, boxes[raised], graph.nodes[raised], raised, view.scale);
 
     const detail = if (graph.truncated)
-        c.tr("已达到图形显示上限")
+        translate(.graph_display_limit_reached)
     else if (cache.partial())
-        c.tr("部分文件未索引")
+        translate(.partial_workspace_index)
     else if (cache.pending() or scene.ws.scan != null)
-        c.tr("正在索引…")
+        translate(.indexing)
     else if (cache.hidden != 0)
-        try c.formatText(messages.message("{d} 个类型 · 已折叠 {d} 个"), .{ graph.nodes.len, cache.hidden })
+        try c.formatText(messages.message(.types_collapsed), .{ graph.nodes.len, cache.hidden })
     else
-        try c.formatText(messages.message("{d} 个类型 · {d} 条关系"), .{ graph.nodes.len, graph.edges.len });
+        try c.formatText(messages.message(.types_relationships), .{ graph.nodes.len, graph.edges.len });
     const title = graph.nodes[0].name;
     return .{
-        .step_tips = .{ .previous = c.tr("上一个类型"), .next = c.tr("下一个类型") },
+        .step_tips = .{ .previous = translate(.previous_type), .next = translate(.next_type) },
         .expanded = cache.expanded,
         .title = if (cache.count > 1) try c.format("{s}   {d}/{d}", .{ title, current + 1, cache.count }) else title,
         .detail = detail,
@@ -122,9 +123,9 @@ fn card(c: ui.Canvas, b: ui.Rect, node: Graph.Node, i: usize, s: f32) !void {
         .interface => "interface",
         .structure => "struct",
         .record => "record",
-    } else c.tr("外部类型");
+    } else translate(.external_types);
     const title = try c.format("{s} {s}", .{ kind, node.name });
-    const hint = if (external) c.tr("未找到唯一声明，单击定位到引用") else c.tr("单击转到类型声明");
+    const hint = if (external) translate(.no_unique_declaration_click_to_go_to_the) else translate(.click_to_go_to_the_type_declaration);
     const tip = try c.format("{s}\n{s}    L{d}\n{s}", .{ title, node.path, node.row + 1, hint });
     const hot = try c.hit(b, .{ .graph_node = i }, tip);
     const face = kit.GraphNode{

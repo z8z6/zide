@@ -16,6 +16,7 @@ pub const Action = events.Action;
 
 test {
     _ = @import("corners.zig");
+    _ = @import("ime.zig");
     _ = desktop;
     _ = Imaging;
     _ = PlaybackSpectrum;

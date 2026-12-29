@@ -575,7 +575,7 @@ pub const Index = struct {
         const start = doc.startOf(row);
         try self.symbols.append(self.allocator, .{ .row = row, .start = start + t.start, .end = start + t.end, .kind = kind });
     }
-    pub fn checkSyntax(self: *Index, doc: *const Doc) !void {
+    fn checkSyntax(self: *Index, doc: *const Doc) !void {
         switch (self.lang) {
             .zig, .zon => try self.parseZig(doc),
             .zss => try self.parseZss(doc),

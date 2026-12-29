@@ -6,6 +6,14 @@ const Core = @import("zide_ui");
 const ui = Core.controls;
 const Renderer = @import("renderer.zig");
 
+fn pixelCaret(caret: ?ui.Rect, scale: f32) ?api.RECT {
+    const r = caret orelse return null;
+    const left: i32 = @intFromFloat(@round(r.x * scale));
+    const top: i32 = @intFromFloat(@round(r.y * scale));
+    const bottom: i32 = @intFromFloat(@round(ui.bottom(r) * scale));
+    return .{ .left = left, .top = top, .right = left + 1, .bottom = @max(top + 1, bottom) };
+}
+
 pub fn Surface(comptime Model: type, comptime Action: type) type {
     const Kit = ui.Toolkit(Action);
     const Id = Model.Id;
@@ -59,6 +67,12 @@ pub fn Surface(comptime Model: type, comptime Action: type) type {
                 .clip = ui.rect(0, 0, ui.f(width) / self.scale, ui.f(height) / self.scale),
                 .font_metrics = .{ .context = &self.renderer.text, .advance = @import("text_cache.zig").glyphAdvance },
             };
+        }
+        /// Submit the final focused widget after all panels and overlays
+        /// have painted. Each native surface has its own scale and HWND.
+        pub fn present(self: *Self, width: u32, height: u32, now: f32, background: ui.Color) !bool {
+            self.window.setTextCaret(pixelCaret(self.controls.text_caret, self.scale));
+            return self.renderer.draw(width, height, self.scale, now, background, self.list.commands.items);
         }
         pub fn screenPoint(self: *const Self, local: ui.Point) api.POINT {
             var pt = api.POINT{ .x = @intFromFloat(@round(local.x * self.scale)), .y = @intFromFloat(@round(local.y * self.scale)) };

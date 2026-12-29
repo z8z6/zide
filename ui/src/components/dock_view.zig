@@ -1,5 +1,6 @@
 //! Reusable tab strips, docking targets, drag previews, and divider handling.
 //! The caller provides tab labels, content, and a native window policy.
+const translate = @import("../messages.zig").tr;
 const std = @import("std");
 const ui = @import("controls.zig");
 const Rect = ui.Rect;
@@ -43,6 +44,7 @@ pub fn View(comptime Model: type) type {
             icon: ui.Icon,
             tint: ui.Color = ui.sub,
             dirty: bool = false,
+            pinned: bool = false,
             closeable: bool = true,
             /// Null lets the strip measure proportional text and share room.
             width: ?f32 = 122,
@@ -627,14 +629,14 @@ pub fn View(comptime Model: type) type {
             if (floating) {
                 _ = try tools.hit(head, .{ .dock = .{ .move = id } }, "");
             } else if (id != m.root) {
-                _ = try tools.hit(head, .{ .dock = .{ .group = id } }, c.tr("拖动整个面板组"));
+                _ = try tools.hit(head, .{ .dock = .{ .group = id } }, translate(.drag_the_entire_panel_group));
             }
             if (grip_size > 0) {
                 const handle = if (vertical)
                     rect(head.x + 2, head.y + 3, head.width - 4, grip_size)
                 else
                     rect(head.x + 3, head.y, grip_size, head.height / f(t.rows));
-                const heat = try tools.protectedHit(handle, .{ .dock = .{ .group = id } }, c.tr("拖动整个面板组"));
+                const heat = try tools.protectedHit(handle, .{ .dock = .{ .group = id } }, translate(.drag_the_entire_panel_group));
                 try tools.icon(handle, .grip, 15, ui.mix(c.colors().muted, c.colors().ink, heat));
             }
             const zoom_icon: ui.Icon = if (m.zoom == id or style.native_maximized) .restore else if (native) .maximize else .focus;
@@ -737,7 +739,7 @@ pub fn View(comptime Model: type) type {
                 }
                 const tint = if (active) info.tint else ui.mix(c.colors().muted, info.tint, 0.86 + 0.14 * heat);
                 if (vertical and w < 64) {
-                    try strip.icon(tab, info.icon, 16, tint);
+                    try strip.icon(tab, if (info.pinned) .pin else info.icon, 16, tint);
                     if (info.dirty) try strip.fill(rect(ui.right(tab) - 8, tab.y + 5, 5, 5), c.colors().gold, 2.5);
                     continue;
                 }
@@ -747,7 +749,7 @@ pub fn View(comptime Model: type) type {
                 const compact = layout.text_width + title_left + @as(f32, if (closeable) title_right else 6) + margin > w;
                 const leading: f32 = if (compact) compact_left else title_left;
                 const trailing: f32 = if (!closeable) 6 else if (compact) compact_right else title_right;
-                try strip.icon(rect(tab.x + (if (compact) @as(f32, 4) else 8), tab.y, 19, tab.height), info.icon, 15.5, tint);
+                try strip.icon(rect(tab.x + (if (compact) @as(f32, 4) else 8), tab.y, 19, tab.height), if (info.pinned and !closeable) .pin else info.icon, 15.5, tint);
                 const title = rect(tab.x + leading, tab.y, tab.width - leading - trailing, tab.height);
                 const text = if (active) c.colors().ink else ui.mix(c.tone(0xa8a8ad, 0x4e5b6e), c.colors().ink, heat);
                 if (title.width > margin) {
@@ -762,7 +764,10 @@ pub fn View(comptime Model: type) type {
                     const interaction = try strip.state(close, .{ .dock = .{ .close = it } }, c.tr(self.close_tip));
                     const hover = interaction.heat orelse 0;
                     const top = try ui.Keycap.surface(strip, close, .{ .appearance = .flat, .quiet = true, .radius = 4, .color = alpha(c.colors().ink, 0.14) }, interaction);
-                    if (info.dirty and hover < 0.16) try strip.fill(ui.mid(close, 6, 6), c.colors().gold, 3) else if (active or heat > 0.15 or hover > 0) try strip.icon(top, .close, 10.6, ui.mix(c.colors().muted, c.colors().ink, hover));
+                    if (info.pinned and hover < 0.16) {
+                        try strip.icon(top, .pin, 12, c.colors().ink);
+                        if (info.dirty) try strip.fill(rect(ui.right(close) - 4, close.y, 5, 5), c.colors().gold, 2.5);
+                    } else if (info.dirty and hover < 0.16) try strip.fill(ui.mid(close, 6, 6), c.colors().gold, 3) else if (active or heat > 0.15 or hover > 0) try strip.icon(top, .close, 10.6, ui.mix(c.colors().muted, c.colors().ink, hover));
                 }
             }
             try highlight.paint();

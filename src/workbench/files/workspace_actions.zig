@@ -1,4 +1,5 @@
 //! Native workspace commands. The editor model only sees absolute paths.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const i18n = @import("zide_ui").i18n;
 const messages = @import("../../strings.zig").catalog;
@@ -7,6 +8,50 @@ const Layer = @import("../layers.zig").Layer;
 const Dialogs = @import("../dialogs.zig");
 const Confirm = @import("../confirmation.zig");
 const Folders = @import("../../editor/folders.zig");
+const Workspace = @import("../../editor/workspace.zig");
+
+/// Re-resolve the menu's path, never the selected row. An asynchronous
+/// rescan can replace every row between right-click and confirmation.
+fn checkedFile(app: *App, path: []const u8) !?usize {
+    const ws = &app.layer.ws;
+    const id = ws.findEntry(path) orelse return error.FileNotFound;
+    if (ws.entries()[id].folder) return error.IsDir;
+    for (app.layers.items()) |other| {
+        if (other.ws.remote() != null) continue;
+        if (other.ws.findTab(path)) |i| {
+            const doc = &other.ws.tabs.items[i];
+            if (other != app.layer or doc.dirty() or doc.autosave.job != null) return error.FileOpenInEditor;
+        }
+    }
+    return ws.findTab(path);
+}
+
+pub fn deleteFile(app: *App, target: []const u8) !void {
+    const layer = app.layer;
+    const ws = &layer.ws;
+    const path = try app.allocator.dupe(u8, target);
+    defer app.allocator.free(path);
+    if (ws.remote() != null) return @import("../remote/actions.zig").deleteFile(app, path);
+    _ = try checkedFile(app, path);
+    if (!try Confirm.confirm(app, .{
+        .title = "永久删除此文件？",
+        .detail = path,
+        .hint = "删除后无法撤销。",
+        .accept = "永久删除",
+        .danger = true,
+    })) return;
+    if (app.layer != layer) return;
+    const tab = try checkedFile(app, path);
+    const dir = if (layer.browser.dir) |i| try app.allocator.dupe(u8, ws.entries()[i].path) else null;
+    defer if (dir) |value| app.allocator.free(value);
+    try std.Io.Dir.cwd().deleteFile(ws.io, path);
+    if (tab) |i| try app.act(.{ .close = i });
+    Workspace.Bookmarks.forget(ws, path);
+    layer.output.build.diagnostics.invalidate(ws, path);
+    try layer.refreshFiles();
+    if (dir) |value| layer.browser.enter(ws.findEntry(value)) else layer.browser.enter(null);
+    app.desk.invalidate();
+}
 
 pub fn pick(app: *App, append: bool) !void {
     if (app.layer.ws.remote()) |r| {
@@ -69,7 +114,7 @@ pub fn saveAs(app: *App, layer: *Layer) !bool {
     const folders = &layer.ws.folders;
     const path = std.fs.path;
     const dir = if (folders.file) |file| path.dirname(file).? else folders.paths[0];
-    const suggestion = if (folders.file) |file| path.basename(file) else i18n.text("工作区.zide-workspace");
+    const suggestion = if (folders.file) |file| path.basename(file) else translate(.workspace_zide_workspace);
     const dest = (try Dialogs.workspaceFile(app, dir, suggestion)) orelse return false;
     defer app.allocator.free(dest);
     try save(app, layer, dest);
@@ -91,7 +136,7 @@ pub fn save(app: *App, layer: *Layer, dest: []const u8) !void {
 
 pub fn confirm(app: *App, layer: *Layer) !bool {
     if (!layer.ws.folders.dirty) return true;
-    const name = try i18n.format(app.allocator, messages.message("工作区 {s} 的文件夹列表"), .{layer.name()});
+    const name = try i18n.format(app.allocator, messages.message(.folders_in_workspace), .{layer.name()});
     defer app.allocator.free(name);
     return switch (try Confirm.close(app, name)) {
         .accept => try saveAs(app, layer),

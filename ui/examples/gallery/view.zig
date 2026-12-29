@@ -1,4 +1,5 @@
 //! Shared gallery navigation. The component pages own their local state.
+const translate = @import("strings.zig").tr;
 const UI = @import("zide_ui");
 const types = @import("types.zig");
 const ui = UI.controls;
@@ -40,11 +41,11 @@ fn navigation(app: anytype, c: Canvas) !ui.Rect {
     if (b.height > 278) {
         if (compact) {
             const light = c.list.theme == .light;
-            try c.tool(rect(x, b.height - 43, rail - 2 * x, 31), .{ .theme = if (light) .dark else .light }, if (light) .moon else .sun, c.tr("切换明暗主题"), false);
+            try c.tool(rect(x, b.height - 43, rail - 2 * x, 31), .{ .theme = if (light) .dark else .light }, if (light) .moon else .sun, translate(.switch_color_theme), false);
         } else {
             try c.segments(rect(12, b.height - 52, rail - 24, 33), &.{
-                .{ .action = .{ .theme = .dark }, .icon = .moon, .label = c.tr("深色") },
-                .{ .action = .{ .theme = .light }, .icon = .sun, .label = c.tr("浅色") },
+                .{ .action = .{ .theme = .dark }, .icon = .moon, .label = translate(.dark) },
+                .{ .action = .{ .theme = .light }, .icon = .sun, .label = translate(.light) },
             }, @intFromBool(c.list.theme == .light));
         }
     }
@@ -56,8 +57,8 @@ fn navigation(app: anytype, c: Canvas) !ui.Rect {
     if (app.page == .charts and width > 220) {
         const w: f32 = if (width < 410) 116 else 150;
         try c.segments(rect(left + width - w, if (width < 418) 10 else 24, w, 32), &.{
-            .{ .action = .{ .variant = false }, .label = c.tr("常规") },
-            .{ .action = .{ .variant = true }, .label = c.tr("组合") },
+            .{ .action = .{ .variant = false }, .label = translate(.standard) },
+            .{ .action = .{ .variant = true }, .label = translate(.combined) },
         }, @intFromBool(app.charts.variant));
     }
     return rect(left, h, width, @max(1, b.height - h - gutter));

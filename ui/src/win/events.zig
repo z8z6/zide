@@ -54,6 +54,9 @@ pub const Event = union(enum) {
     timer: usize,
     key: KeyEvent,
     text_input: TextInput,
+    ime_begin,
+    /// UTF-8, borrowed during the synchronous handler. One undoable edit.
+    ime_commit: []const u8,
     mouse_move: MouseState,
     mouse_button: struct {
         mouse: MouseState,

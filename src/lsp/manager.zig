@@ -15,7 +15,6 @@ const Manager = @This();
 const Inlay = @import("inlay.zig");
 const HintView = @import("hint_view.zig");
 const SemanticView = @import("semantic_view.zig");
-const Checks = @import("project_checks.zig");
 
 test {
     _ = @import("navigation.zig");
@@ -28,9 +27,6 @@ pub const Slot = struct {
     session: *Session,
     state: State = .starting,
     last_progress: i16 = -1,
-    checks: Checks = .{},
-    project_only: bool = false,
-    idle_since: ?u64 = null,
     inlay: bool = false,
     signatures: bool = false,
     semantic: @import("semantic_tokens.zig").Modes = .{},
@@ -51,7 +47,6 @@ const Binding = struct {
 settings: ?*const @import("settings.zig") = null,
 storage: ?*const @import("../storage/paths.zig") = null,
 slots: std.ArrayList(Slot) = .empty,
-discovery: Checks.Discovery = .{},
 bindings: std.ArrayList(Binding) = .empty,
 ticket: u64 = 0,
 hint_ticket: u64 = 0,
@@ -61,11 +56,7 @@ automatic: bool = false,
 
 pub fn deinit(self: *Manager, a: Allocator) void {
     for (self.slots.items) |slot| slot.session.shutdown();
-    for (self.slots.items) |*slot| {
-        slot.checks.deinit(a);
-        slot.session.destroy();
-    }
-    self.discovery.deinit(a);
+    for (self.slots.items) |slot| slot.session.destroy();
     self.slots.deinit(a);
     for (self.bindings.items) |binding| a.free(binding.path);
     self.bindings.deinit(a);
@@ -108,8 +99,29 @@ fn startSlot(self: *Manager, ws: *Workspace, root: []const u8, service: Server, 
     return &self.slots.items[self.slots.items.len - 1];
 }
 
-fn post(session: *Session, doc: *const Doc, saved: bool) !void {
-    try session.submit(.{ .update = .{ .uid = doc.uid, .revision = doc.revision, .path = doc.path, .text = doc.text(), .saved = saved } });
+fn post(session: *Session, doc: *const Doc, reason: enum { sync, save, recheck }) !void {
+    try session.submit(.{ .update = .{
+        .uid = doc.uid,
+        .revision = doc.revision,
+        .path = doc.path,
+        .text = doc.text(),
+        .saved = reason == .save,
+        .recheck = reason == .recheck,
+    } });
+}
+
+/// A server may request a refresh for its workspace. Only refresh the
+/// displayed file, and only through the session that owns it.
+pub fn refreshDiagnostics(self: *Manager, ws: *Workspace, source: ?*Slot) !void {
+    const doc = ws.doc();
+    const slot = self.forDoc(ws, doc) orelse return;
+    if (slot.state != .ready or (source != null and slot != source.?)) return;
+    for (self.bindings.items) |binding| {
+        if (binding.uid != doc.uid or binding.session != slot.session or !ws.folders.equal(binding.path, doc.path)) continue;
+        // An unsent edit already schedules diagnostics with its next update.
+        if (binding.revision == doc.revision) try post(slot.session, doc, if (source == null) .recheck else .sync);
+        return;
+    }
 }
 
 fn flush(binding: *Binding, doc: *const Doc, now: u64, force: bool) !void {
@@ -125,7 +137,7 @@ fn flush(binding: *Binding, doc: *const Doc, now: u64, force: bool) !void {
         }
         if (now -| binding.changed_at.? < 70) return;
     }
-    try post(binding.session, doc, saved);
+    try post(binding.session, doc, if (saved) .save else .sync);
     binding.revision = doc.revision;
     binding.saved = doc.saved_revision;
     binding.changed_at = null;
@@ -136,7 +148,6 @@ fn ensure(self: *Manager, ws: *Workspace, doc: *const Doc, env: *const std.proce
     const root = ws.languageRoot(doc);
     const slot = self.findSlot(ws, root, service) orelse try self.startSlot(ws, root, service, env, ordinal);
     if (slot.state == .stopping or slot.state == .failed or slot.session.done.isSet()) return null;
-    slot.project_only = false;
     for (self.bindings.items) |*binding| if (binding.uid == doc.uid and binding.session == slot.session and ws.folders.equal(binding.path, doc.path)) {
         try flush(binding, doc, now, force);
         return slot.session;
@@ -144,7 +155,7 @@ fn ensure(self: *Manager, ws: *Workspace, doc: *const Doc, env: *const std.proce
     try self.bindings.ensureUnusedCapacity(ws.allocator, 1);
     const copy = try ws.allocator.dupe(u8, doc.path);
     errdefer ws.allocator.free(copy);
-    try post(slot.session, doc, false);
+    try post(slot.session, doc, .sync);
     self.bindings.appendAssumeCapacity(.{ .uid = doc.uid, .path = copy, .session = slot.session, .revision = doc.revision, .saved = doc.saved_revision });
     return slot.session;
 }
@@ -164,10 +175,7 @@ pub fn tick(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map,
             }
             clearSemantic(doc);
         }
-        if (!s.stop.isSet() and !s.done.isSet()) {
-            s.submit(.{ .close = binding.uid }) catch {};
-            if (self.findSlot(ws, s.opts.root, s.opts.server)) |slot| try slot.checks.closed(ws, binding.path);
-        }
+        if (!s.stop.isSet() and !s.done.isSet()) s.submit(.{ .close = binding.uid }) catch {};
         ws.allocator.free(self.bindings.swapRemove(i).path);
     }
     i = 0;
@@ -178,61 +186,12 @@ pub fn tick(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map,
             slot.session.shutdown();
         }
         if (slot.state == .stopping and slot.session.done.isSet()) {
-            slot.checks.deinit(ws.allocator);
             self.slots.swapRemove(i).session.destroy();
             continue;
         }
         i += 1;
     }
     if (visible) _ = try self.ensure(ws, ws.doc(), env, ordinal, now, false);
-}
-
-pub fn refreshProject(self: *Manager) void {
-    self.discovery.tree = null;
-    for (self.slots.items) |*slot| {
-        slot.checks.reset();
-        slot.session.progress.incomplete.store(false, .release);
-    }
-}
-
-/// The Problems panel can be the first panel opened on the start page.
-/// Bound temporary sessions across all roots. Opening a real document
-/// promotes its session so that diagnostics never stop an editor service.
-pub fn checkProject(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map, ordinal: usize, now: u64, shown: bool) !bool {
-    var background: usize = 0;
-    var busy = false;
-    for (self.slots.items) |*slot| {
-        if (slot.state == .stopping) continue;
-        if (shown and slot.state == .ready) try slot.checks.poll(slot.session, ws, now);
-        const pending = slot.state == .starting or (slot.state == .ready and slot.checks.busy(slot.session, ws));
-        busy = busy or pending;
-        if (!slot.project_only) continue;
-        if (shown and pending) {
-            slot.idle_since = null;
-            background += 1;
-            continue;
-        }
-        if (slot.idle_since == null) slot.idle_since = now;
-        if (now -| slot.idle_since.? >= 1500) {
-            if (pending) self.discovery.tree = null;
-            slot.state = .stopping;
-            slot.session.shutdown();
-        } else background += 1;
-    }
-    if (!shown or ws.scan != null) return false;
-    if (background < 2 and self.discovery.more(ws)) {
-        if (try self.discovery.next(ws)) |key| {
-            const root = ws.folders.paths[key.root];
-            if (self.findSlot(ws, root, key.service)) |slot| {
-                if (slot.state == .stopping) self.discovery.tree = null;
-            } else {
-                const slot = try self.startSlot(ws, root, key.service, env, ordinal);
-                slot.project_only = true;
-                busy = true;
-            }
-        }
-    }
-    return busy or self.discovery.more(ws);
 }
 
 pub fn request(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map, ordinal: usize, kind: Client.Action, query: []const u8, automatic: bool) !void {
@@ -380,6 +339,7 @@ pub fn takeHints(self: *Manager, slot: *Slot, ws: *Workspace, target: Client.Tar
             window.failed(now);
             return null;
         };
+        if (window.retryReduction(doc, page, items, now)) return null;
         window.ticket = 0;
         window.page = null;
         return .{ .doc = doc, .page = page, .items = items };

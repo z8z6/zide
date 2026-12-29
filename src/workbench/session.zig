@@ -10,9 +10,11 @@ const Session = @This();
 const Allocator = std.mem.Allocator;
 
 const Storage = @import("../storage/paths.zig");
+const Workspace = @import("../editor/workspace.zig");
 
 storage: *const Storage,
 workspace: []const u8,
+bookmark_file: []const u8,
 remote: bool,
 legacy_layout: ?[]const u8,
 legacy_preferences: ?[]const u8,
@@ -20,7 +22,8 @@ legacy_preferences: ?[]const u8,
 pub fn init(a: Allocator, storage: *const Storage, ws: anytype, ordinal: usize) !Session {
     const folders = &ws.folders;
     const remote = ws.remote() != null;
-    const name = try std.fmt.allocPrint(a, "layout-{x}.json", .{std.hash.Wyhash.hash(ordinal, folders.key)});
+    const key = std.hash.Wyhash.hash(ordinal, folders.key);
+    const name = try std.fmt.allocPrint(a, "layout-{x}.json", .{key});
     // A single project keeps its layout when moved. Saved workspaces, folder
     // combinations and additional layers must never overwrite one another.
     const simple = folders.file == null and folders.paths.len == 1 and ordinal == 0;
@@ -31,19 +34,44 @@ pub fn init(a: Allocator, storage: *const Storage, ws: anytype, ordinal: usize) 
     else
         try std.fs.path.join(a, &.{ folders.paths[0], Storage.project_dir, if (simple) "layout.json" else name });
     const legacy = storage.legacy_dir;
+    const bookmark_file = if (remote)
+        try std.fmt.allocPrint(a, "remote-bookmarks-{x}.json", .{key})
+    else
+        try std.fs.path.join(a, &.{ std.fs.path.dirname(workspace).?, if (simple and ws.cacheFor(folders.paths[0]) == null)
+            "bookmarks.json"
+        else
+            try std.fmt.allocPrint(a, "bookmarks-{x}.json", .{key}) });
     return .{
         .storage = storage,
         .workspace = workspace,
+        .bookmark_file = bookmark_file,
         .remote = remote,
         .legacy_layout = if (legacy) |dir| try std.fs.path.join(a, &.{ dir, name }) else null,
         .legacy_preferences = if (legacy) |dir| try std.fs.path.join(a, &.{ dir, Preferences.file.name }) else null,
     };
 }
 
-fn layoutPath(self: *const Session, a: Allocator) ![]const u8 {
-    if (!self.remote) return self.workspace;
+fn statePath(self: *const Session, a: Allocator, file: []const u8) ![]const u8 {
+    if (!self.remote) return file;
     // A remote filesystem path is never a valid local storage destination.
-    return std.fs.path.join(a, &.{ self.storage.dir(.config) orelse return error.MissingStateDirectory, self.workspace });
+    return std.fs.path.join(a, &.{ self.storage.dir(.config) orelse return error.MissingStateDirectory, file });
+}
+
+pub fn loadBookmarks(self: *const Session, ws: *Workspace) !void {
+    const path = try self.statePath(ws.allocator, self.bookmark_file);
+    defer if (self.remote) ws.allocator.free(path);
+    try Workspace.Bookmarks.load(ws, path);
+}
+
+pub fn saveBookmarks(self: *const Session, ws: *Workspace, now: ?u64) !void {
+    for (ws.tabs.items) |*doc| Workspace.Bookmarks.observe(ws, doc, now orelse 0);
+    const store = &ws.bookmarks;
+    if (!store.dirty) return;
+    if (now) |time| if (time < (store.save_at orelse 0)) return;
+    errdefer store.save_at = (now orelse 0) + 30_000;
+    const path = try self.statePath(ws.allocator, self.bookmark_file);
+    defer if (self.remote) ws.allocator.free(path);
+    try Workspace.Bookmarks.save(ws, path);
 }
 
 pub fn restore(self: *const Session, app: anytype) !void {
@@ -66,7 +94,7 @@ pub fn saveLayout(self: *const Session, layer: anytype) !void {
     defer arena.deinit();
     layer.views.active().capture(layer);
     const book = try Codec.encodeBook(arena.allocator(), &layer.views, layer.ws.tabs.items.len);
-    const file = try self.layoutPath(arena.allocator());
+    const file = try self.statePath(arena.allocator(), self.workspace);
     const bytes = try std.json.Stringify.valueAlloc(arena.allocator(), book, .{ .whitespace = .indent_2 });
     if (bytes.len > max_layout_bytes) return error.InvalidLayout;
     try Atomic.replace(layer.ws.io, file, bytes, .{ .create_parent = true });
@@ -77,7 +105,7 @@ pub fn loadLayout(self: *const Session, layer: anytype) !void {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const tmp = arena.allocator();
-    const file = try self.layoutPath(tmp);
+    const file = try self.statePath(tmp, self.workspace);
     const bytes = try ConfigFile.readBytes(tmp, layer.ws.io, file, self.legacy_layout, max_layout_bytes);
     const saved = try Codec.parse(arena.allocator(), bytes);
     const docs = layer.ws.tabs.items.len;

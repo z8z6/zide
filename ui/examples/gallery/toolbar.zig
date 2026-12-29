@@ -1,4 +1,5 @@
 //! Standalone .search form field and a separately filterable toolbar popup.
+const translate = @import("strings.zig").tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const types = @import("types.zig");
@@ -133,19 +134,19 @@ fn plot(self: *Demo, c: Canvas, b: ui.Rect) !void {
     if (b.width < 70 or b.height < 90) return;
     const colors = c.colors();
     const label = switch (self.preview.kind) {
-        .area => c.tr("面积图"),
-        .line => c.tr("折线图"),
-        .bar => c.tr("柱状图"),
+        .area => translate(.area),
+        .line => translate(.line),
+        .bar => translate(.bar),
         else => unreachable,
     };
     try c.strong(rect(b.x, b.y, b.width, 27), label, 15, colors.ink);
     const show_pad = b.height >= 400 and b.width >= 257;
     const chart = rect(b.x, b.y + 42, b.width, b.height - 42 - @as(f32, if (show_pad) 172 else 0));
     const series = [_]UI.Charts.Series{
-        .{ .name = c.tr("桌面"), .values = &.{ 114, 157, 113, 206, 190, 283, 252 } },
-        .{ .name = c.tr("移动"), .values = &.{ 51, 99, 82, 139, 94, 165, 147 } },
+        .{ .name = translate(.desktop), .values = &.{ 114, 157, 113, 206, 190, 283, 252 } },
+        .{ .name = translate(.mobile), .values = &.{ 51, 99, 82, 139, 94, 165, 147 } },
     };
-    const labels = &[_][]const u8{ c.tr("周一"), c.tr("周二"), c.tr("周三"), c.tr("周四"), c.tr("周五"), c.tr("周六"), c.tr("周日") };
+    const labels = &[_][]const u8{ translate(.mon), translate(.tue), translate(.wed), translate(.thu), translate(.fri), translate(.sat), translate(.sun) };
     const opts = UI.Charts.Options{ .legend = self.preview.legend, .grid = self.preview.grid };
     var canvas = c;
     canvas.interactive = !self.menu.isOpen();
@@ -168,7 +169,7 @@ fn pad(self: *Demo, c: Canvas, panel: ui.Rect, series: []const UI.Charts.Series)
         const left = panel.x + 27;
         const width = x - left - 60;
         try c.vline(x - 31, panel.y + 25, panel.height - 50, c.tone(0x383836, 0xcacac7));
-        try c.strong(rect(left, y, width, 22), c.tr("本周合计"), 12, ink);
+        try c.strong(rect(left, y, width, 22), translate(.weekly_totals), 12, ink);
         for (series, 0..) |sample, i| {
             var sum: f32 = 0;
             for (sample.values) |value| sum += value;
@@ -178,12 +179,12 @@ fn pad(self: *Demo, c: Canvas, panel: ui.Rect, series: []const UI.Charts.Series)
         }
     }
     const keys = [_]struct { PadAction, ui.Icon, []const u8, f32, f32 }{
-        .{ .previous, .back, c.tr("上一个图表"), 0, 0 },
-        .{ .next, .forward, c.tr("下一个图表"), 52, 0 },
-        .{ .theme, if (c.list.theme == .dark) .sun else .moon, c.tr("切换明暗主题"), 104, 0 },
-        .{ .commands, .command, c.tr("打开图表菜单"), 156, 0 },
-        .{ .enter, .enter, c.tr("打开第一个匹配的示例"), 104, 68 },
-        .{ .search, .search, c.tr("搜索组件示例"), 156, 68 },
+        .{ .previous, .back, translate(.previous_chart), 0, 0 },
+        .{ .next, .forward, translate(.next_chart), 52, 0 },
+        .{ .theme, if (c.list.theme == .dark) .sun else .moon, translate(.switch_color_theme), 104, 0 },
+        .{ .commands, .command, translate(.open_chart_menu), 156, 0 },
+        .{ .enter, .enter, translate(.open_the_first_matching_example), 104, 68 },
+        .{ .search, .search, translate(.search_examples), 156, 68 },
     };
     for (keys) |key| {
         const box = rect(x + key[3], y + key[4], 41, 41);
@@ -207,7 +208,7 @@ pub fn firstMatch(self: *Demo) ?types.Page {
 
 fn catalogue(self: *Demo, c: Canvas, b: ui.Rect) !void {
     const colors = c.colors();
-    try c.strong(rect(b.x, b.y, b.width, 27), c.tr("组件检索"), 15, colors.ink);
+    try c.strong(rect(b.x, b.y, b.width, 27), translate(.find_components), 15, colors.ink);
     try self.form.paint(c, rect(b.x, b.y + 39, b.width, 32));
     const height = std.math.clamp((b.height - 85) / ui.f(types.pages.len - 1), 26, 50);
     var y = b.y + 84;
@@ -222,7 +223,7 @@ fn catalogue(self: *Demo, c: Canvas, b: ui.Rect) !void {
         y += height;
     }
     try highlight.paint();
-    if (self.firstMatch() == null) try c.center(rect(b.x, y, b.width, 40), c.tr("没有匹配的组件"), 12.5, colors.muted);
+    if (self.firstMatch() == null) try c.center(rect(b.x, y, b.width, 40), translate(.no_matching_components), 12.5, colors.muted);
 }
 
 pub fn paint(self: *Demo, canvas: Canvas, area: ui.Rect) !void {
@@ -236,14 +237,14 @@ pub fn paint(self: *Demo, canvas: Canvas, area: ui.Rect) !void {
     var origin = ui.Point{ .x = strip.x + 7, .y = ui.bottom(strip) - 5 };
     const w: f32 = if (compact) 53 else 66;
     var highlight = c.clipped(strip).listHighlight(@src(), .{});
-    for ([_]Title{ .window, .tools, .help }, [_][]const u8{ c.tr("窗口"), c.tr("工具"), c.tr("帮助") }, 0..) |title, text, i| {
+    for ([_]Title{ .window, .tools, .help }, [_][]const u8{ translate(.window), translate(.tools), translate(.help) }, 0..) |title, text, i| {
         const trigger = rect(strip.x + 7 + w * ui.f(i), strip.y + 6, w, 31);
         const active = self.title == title and self.menu.isOpen();
         if (active) origin.x = trigger.x;
         try Menu.barButton(c, &highlight, trigger, .{ .menu_title = title }, text, active);
     }
     try highlight.paint();
-    self.search_toggle.label = if (compact) "" else c.tr("菜单搜索");
+    self.search_toggle.label = if (compact) "" else translate(.menu_search);
     const toggle_w: f32 = if (compact) 44 else 116;
     if (strip.width >= 620) try c.renderStylePicker(rect(ui.right(strip) - toggle_w - 284, strip.y + 6, 254, 31), Action.renderStyle);
     try c.toggle(rect(ui.right(strip) - toggle_w - 12, strip.y + 5, toggle_w, 33), .menu_search, &self.search_toggle);

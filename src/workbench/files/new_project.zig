@@ -53,7 +53,7 @@ pub fn show(app: *App) !void {
     try self.name.set(a, "my-project");
     self.name.selectAll();
     var host = app.dialogs();
-    host.title = UI.i18n.wide(messages.message("新建项目"));
+    host.title = UI.i18n.wide(messages.message(.new_project));
     try host.run(&self, 820, 600);
     const root = self.result orelse return;
     app.openSource(.{ .project = .{ .root = root, .entry = self.current().mainFile() } }) catch |err| {
@@ -70,7 +70,7 @@ pub fn bindWindow(self: *Wizard, window: *win.Window) void {
 fn chooseFolder(self: *Wizard) !void {
     var host = self.app.dialogs();
     host.owner = self.window;
-    host.title = UI.i18n.wide(messages.message("选择父目录"));
+    host.title = UI.i18n.wide(messages.message(.select_parent_folder));
     const ws = &self.app.layer.ws;
     const a = self.app.allocator;
     const dir = self.path.value();

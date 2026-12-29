@@ -1,5 +1,6 @@
 //! View selection follows an open document, never the language or filename.
 //! Only views with a camera need a snapshot when they leave the screen.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Scene = @import("scene.zig");
@@ -37,19 +38,19 @@ pub const Kind = enum {
         };
     }
 
-    pub fn title(self: Kind, c: ui.Canvas) []const u8 {
+    pub fn title(self: Kind) []const u8 {
         return switch (self) {
-            .dependencies => c.tr("依赖图"),
-            .hierarchy => c.tr("类继承图"),
-            .class_layout => c.tr("类布局"),
-            .blocks => c.tr("基本块"),
-            .markdown => c.tr("Markdown 预览"),
-            .sections => c.tr("节区布局"),
-            .segments => c.tr("程序段"),
-            .directories => c.tr("数据目录"),
-            .libraries => c.tr("依赖库"),
-            .symbols => c.tr("符号表"),
-            .distribution => c.tr("字节分布"),
+            .dependencies => translate(.dependency_graph),
+            .hierarchy => translate(.class_hierarchy),
+            .class_layout => translate(.class_layout),
+            .blocks => translate(.basic_blocks),
+            .markdown => translate(.markdown_preview),
+            .sections => translate(.sections),
+            .segments => translate(.segments),
+            .directories => translate(.data_folder),
+            .libraries => translate(.libraries),
+            .symbols => translate(.symbol_table),
+            .distribution => translate(.byte_distribution),
         };
     }
 

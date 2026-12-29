@@ -1,19 +1,20 @@
 //! Small vector marks live between the line number and the fold handle.
 //! Draw the letters as strokes so their weight does not depend on the font.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Mark = @import("../../editor/definition_marks.zig").Mark;
 
 pub const width: f32 = 20;
 
-fn hint(c: ui.Canvas, symbol: Mark) []const u8 {
-    if (symbol.kind == .forward) return c.tr("跳转到定义");
-    if (symbol.template == .specialization) return c.tr("转到主模板");
-    if (symbol.template == .primary) return c.tr("转到模板特化或实现");
-    if (symbol.isType()) return c.tr("转到子类、实现或基类");
-    if (symbol.overrides) return c.tr("转到基类方法或声明");
-    if (symbol.virtual) return c.tr("转到重写方法或实现");
-    return if (symbol.kind == .body) c.tr("转到声明") else c.tr("转到实现");
+fn hint(symbol: Mark) []const u8 {
+    if (symbol.kind == .forward) return translate(.go_to_definition);
+    if (symbol.template == .specialization) return translate(.go_to_primary_template);
+    if (symbol.template == .primary) return translate(.go_to_specialization_or_implementation);
+    if (symbol.isType()) return translate(.go_to_subclass_implementation_or_base_class);
+    if (symbol.overrides) return translate(.go_to_base_method_or_declaration);
+    if (symbol.virtual) return translate(.go_to_overriding_method_or_implementation);
+    return if (symbol.kind == .body) translate(.go_to_declaration) else translate(.go_to_implementation);
 }
 
 const Glyph = struct {
@@ -64,7 +65,7 @@ const Glyph = struct {
 };
 
 pub fn paint(c: ui.Canvas, box: ui.Rect, symbol: Mark) !void {
-    const hot = try c.hit(box, .{ .related = symbol.row }, try c.format("{s}  ·  {s}", .{ hint(c, symbol), symbol.name }));
+    const hot = try c.hit(box, .{ .related = symbol.row }, try c.format("{s}  ·  {s}", .{ hint(symbol), symbol.name }));
     const fill = if (symbol.template != .none)
         (if (symbol.template == .primary) c.tone(0xe4b876, 0xa56c27) else c.tone(0x7ccbc0, 0x207d73))
     else switch (symbol.kind) {

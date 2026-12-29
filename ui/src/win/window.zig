@@ -1,3 +1,5 @@
+//! 封装了 win32 的窗口操作
+
 const std = @import("std");
 const win = @import("bindings");
 const events = @import("events.zig");
@@ -6,6 +8,9 @@ const Corners = @import("corners.zig");
 const win32Error = @import("diagnostics.zig").win32Error;
 
 const Window = @This();
+const Ime = @import("ime.zig");
+pub const TextTarget = Ime.Target;
+pub const Preedit = Ime.Preedit;
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("ZideUIWindow");
 const Event = events.Event;
 const Size = events.Size;
@@ -28,6 +33,7 @@ event_error: ?anyerror = null,
 stopping: bool = false,
 painting: bool = false,
 text_decoder: input.TextDecoder = .{},
+ime: Ime = .{},
 tracking_pointer: bool = false,
 tracking_caption: bool = false,
 custom_frame: bool = false,
@@ -70,6 +76,7 @@ pub fn setCursor(self: *Window, shape: @FieldType(Window, "cursor")) void {
         _ = win.SetCursor(systemCursor(@backingInt(shape)));
 }
 
+// 需要注意 win32 的字符串的 UTF-16
 pub fn init(title: [:0]const u16, width: i32, height: i32) !Window {
     return initWithIcon(title, width, height, null);
 }
@@ -173,6 +180,8 @@ pub fn place(self: *Window, x: i32, y: i32, width: i32, height: i32) void {
 }
 
 pub fn deinit(self: *Window) void {
+    self.ime.finish();
+    self.ime.release();
     self.listener = null;
     if (win.IsWindow(self.hwnd) != 0) {
         _ = win.SetWindowLongPtrW(self.hwnd, win.GWLP_USERDATA, 0);
@@ -296,6 +305,11 @@ pub fn logicalScale(self: *const Window) f32 {
     return @as(f32, @floatFromInt(self.dpi())) / 96 * self.uiZoom();
 }
 
+/// Client pixels, independent of the window's desktop position.
+pub fn setTextCaret(self: *Window, area: ?win.RECT) void {
+    self.ime.update(self.hwnd, area);
+}
+
 pub fn dpi(self: *const Window) u32 {
     const native_dpi = win.GetDpiForWindow(self.hwnd);
     return if (native_dpi == 0) 96 else native_dpi;
@@ -415,19 +429,81 @@ fn windowProc(hwnd: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win
         },
         win.WM_DPICHANGED => self.applyDpiChange(lparam) catch |err| self.stop(err),
         win.WM_CLOSE => self.emit(.close_requested),
-        win.WM_SETFOCUS => self.emit(.focus_gained),
-        win.WM_DESTROY => if (self.listener != null) self.stop(null),
-        win.WM_KEYDOWN, win.WM_KEYUP => self.emit(input.keyEvent(message, wparam, lparam)),
+        win.WM_SETFOCUS => {
+            self.ime.refresh(hwnd);
+            self.emit(.focus_gained);
+        },
+        win.WM_DESTROY => {
+            self.ime.finish();
+            self.ime.release();
+            if (self.listener != null) self.stop(null);
+        },
+        win.WM_INPUTLANGCHANGE, win.WM_IME_SETCONTEXT => {
+            if (message == win.WM_INPUTLANGCHANGE) self.ime.finish();
+            // Windows still owns the candidate list. Suppress only its
+            // composition window for editors that paint the preedit.
+            const param = if (message == win.WM_IME_SETCONTEXT and self.ime.target != null)
+                lparam & ~@as(win.LPARAM, win.ISC_SHOWUICOMPOSITIONWINDOW)
+            else
+                lparam;
+            const result = win.DefWindowProcW(hwnd, message, wparam, param);
+            if (message == win.WM_INPUTLANGCHANGE or wparam != 0) self.ime.refresh(hwnd);
+            return result;
+        },
+        win.WM_IME_NOTIFY => {
+            if (wparam == win.IMN_OPENCANDIDATE) self.ime.refresh(hwnd);
+            return win.DefWindowProcW(hwnd, message, wparam, lparam);
+        },
+        win.WM_IME_STARTCOMPOSITION => {
+            self.emit(.ime_begin);
+            self.ime.refresh(hwnd);
+            if (!self.ime.active) return win.DefWindowProcW(hwnd, message, wparam, lparam);
+        },
+        win.WM_IME_COMPOSITION => {
+            if (!self.ime.active) return win.DefWindowProcW(hwnd, message, wparam, lparam);
+            const result = self.ime.readComposition(hwnd, @bitCast(lparam)) catch {
+                // Preserve the IME's own commit path if no context is available.
+                self.ime.finish();
+                self.requestRedraw();
+                return win.DefWindowProcW(hwnd, message, wparam, lparam);
+            };
+            defer Ime.freeResult(result);
+            if (result.len != 0) self.emit(.{ .ime_commit = result });
+            self.requestRedraw();
+        },
+        win.WM_IME_ENDCOMPOSITION => {
+            if (!self.ime.active) return win.DefWindowProcW(hwnd, message, wparam, lparam);
+            self.ime.finish();
+            self.requestRedraw();
+        },
+        win.WM_KEYDOWN, win.WM_KEYUP => {
+            if (self.ime.active) {
+                if (message == win.WM_KEYDOWN) switch (wparam) {
+                    win.VK_RETURN => self.ime.complete(hwnd),
+                    win.VK_ESCAPE => {
+                        self.ime.cancel(hwnd);
+                        self.requestRedraw();
+                    },
+                    else => {},
+                };
+                return 0;
+            }
+            self.emit(input.keyEvent(message, wparam, lparam));
+        },
         win.WM_SYSKEYDOWN, win.WM_SYSKEYUP => {
             self.emit(input.keyEvent(message, wparam, lparam));
             return win.DefWindowProcW(hwnd, message, wparam, lparam);
         },
-        win.WM_CHAR => if (self.text_decoder.pushUtf16(wparam, lparam)) |event| self.emit(event),
+        // Both messages deliver UTF-16 units to this Unicode window. Consume
+        // IME commits here so DefWindowProc cannot repost them as WM_CHAR.
+        win.WM_CHAR, win.WM_IME_CHAR => if (self.text_decoder.pushUtf16(wparam, lparam)) |event| self.emit(event),
         win.WM_UNICHAR => {
             if (wparam == win.UNICODE_NOCHAR) return win.TRUE;
             if (self.text_decoder.pushUnicode(wparam, lparam)) |event| self.emit(event);
         },
         win.WM_KILLFOCUS => {
+            self.ime.cancel(hwnd);
+            self.ime.release();
             self.text_decoder = .{};
             self.emit(.focus_lost);
             return win.DefWindowProcW(hwnd, message, wparam, lparam);

@@ -1,4 +1,6 @@
 //! The six charts consume ordinary slices. All values on this page are sample data.
+const translate = @import("strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Chart = UI.Charts;
@@ -90,7 +92,7 @@ pub fn paint(self: *Gallery, canvas: Canvas, area: ui.Rect) !void {
 }
 
 fn draw(self: *Gallery, c: Canvas, b: ui.Rect, i: usize, progress: f32) !?Chart.Hit {
-    const months = [_][]const u8{ c.tr("1月"), c.tr("2月"), c.tr("3月"), c.tr("4月"), c.tr("5月"), c.tr("6月") };
+    const months = [_][]const u8{ translate(.jan), translate(.feb), translate(.mar), translate(.apr), translate(.may), translate(.jun) };
     const alternate = self.variant;
     const hidden = self.hidden[i];
     const options = Chart.Options{
@@ -107,8 +109,8 @@ fn draw(self: *Gallery, c: Canvas, b: ui.Rect, i: usize, progress: f32) !?Chart.
         0 => return (Chart.AreaChart{
             .labels = &months,
             .series = &.{
-                .{ .name = c.tr("桌面"), .values = &.{ 110, 174, 136, 248, 202, 280 }, .hidden = hidden[0] },
-                .{ .name = c.tr("移动"), .values = &.{ 55, 96, 75, 116, 101, 147 }, .hidden = hidden[1] },
+                .{ .name = translate(.desktop), .values = &.{ 110, 174, 136, 248, 202, 280 }, .hidden = hidden[0] },
+                .{ .name = translate(.mobile), .values = &.{ 55, 96, 75, 116, 101, 147 }, .hidden = hidden[1] },
             },
             .options = options,
             .stacked = alternate,
@@ -118,8 +120,8 @@ fn draw(self: *Gallery, c: Canvas, b: ui.Rect, i: usize, progress: f32) !?Chart.
         1 => return (Chart.BarChart{
             .labels = &months,
             .series = &.{
-                .{ .name = c.tr("本期"), .values = &.{ 72, 116, 82, 148, 89, 135 }, .color = purple, .hidden = hidden[0] },
-                .{ .name = c.tr("上期"), .values = if (alternate) &.{ 57, -66, 52, 37, -47, 45 } else &.{ 46, 75, 99, 80, 54, 91 }, .color = blue, .hidden = hidden[1] },
+                .{ .name = translate(.current), .values = &.{ 72, 116, 82, 148, 89, 135 }, .color = purple, .hidden = hidden[0] },
+                .{ .name = translate(.previous), .values = if (alternate) &.{ 57, -66, 52, 37, -47, 45 } else &.{ 46, 75, 99, 80, 54, 91 }, .color = blue, .hidden = hidden[1] },
             },
             .options = options,
             .horizontal = alternate,
@@ -129,29 +131,29 @@ fn draw(self: *Gallery, c: Canvas, b: ui.Rect, i: usize, progress: f32) !?Chart.
         2 => return (Chart.LineChart{
             .labels = &months,
             .series = &.{
-                .{ .name = c.tr("读取"), .values = &.{ 157, 283, 171, 246, 202, 350 }, .color = green, .hidden = hidden[0] },
-                .{ .name = c.tr("写入"), .values = &.{ 63, 147, 117, 70, 141, 118 }, .color = orange, .hidden = hidden[1] },
+                .{ .name = translate(.read), .values = &.{ 157, 283, 171, 246, 202, 350 }, .color = green, .hidden = hidden[0] },
+                .{ .name = translate(.write), .values = &.{ 63, 147, 117, 70, 141, 118 }, .color = orange, .hidden = hidden[1] },
             },
             .options = options,
             .curve = if (alternate) .step else .smooth,
         }).paint(c, b),
         3 => return (Chart.PieChart{
             .values = &.{
-                .{ .name = c.tr("源码"), .value = 375, .hidden = hidden[0] },
-                .{ .name = c.tr("资源"), .value = 260, .hidden = hidden[1] },
-                .{ .name = c.tr("文档"), .value = 182, .hidden = hidden[2] },
-                .{ .name = c.tr("其他"), .value = 125, .hidden = hidden[3] },
+                .{ .name = translate(.source), .value = 375, .hidden = hidden[0] },
+                .{ .name = translate(.assets), .value = 260, .hidden = hidden[1] },
+                .{ .name = translate(.docs), .value = 182, .hidden = hidden[2] },
+                .{ .name = translate(.other), .value = 125, .hidden = hidden[3] },
             },
             .options = options,
             .hole = if (alternate) 0 else 0.64,
-            .center_label = c.tr("文件"),
+            .center_label = sharedText(.files),
             .label = if (alternate) .percent else .none,
         }).paint(c, b),
         4 => return (Chart.RadarChart{
-            .labels = &.{ c.tr("响应"), c.tr("吞吐"), c.tr("稳定"), c.tr("扩展"), c.tr("功耗"), c.tr("容量") },
+            .labels = &.{ translate(.latency), translate(.throughput), translate(.stability), translate(.scale), translate(.power), translate(.capacity) },
             .series = &.{
-                .{ .name = c.tr("方案 A"), .values = &.{ 85, 60, 91, 69, 65, 96 }, .color = purple, .hidden = hidden[0] },
-                .{ .name = c.tr("方案 B"), .values = &.{ 58, 91, 61, 90, 83, 53 }, .color = green, .hidden = hidden[1] },
+                .{ .name = translate(.plan_a), .values = &.{ 85, 60, 91, 69, 65, 96 }, .color = purple, .hidden = hidden[0] },
+                .{ .name = translate(.plan_b), .values = &.{ 58, 91, 61, 90, 83, 53 }, .color = green, .hidden = hidden[1] },
             },
             .options = options,
             .max = 100,
@@ -160,16 +162,16 @@ fn draw(self: *Gallery, c: Canvas, b: ui.Rect, i: usize, progress: f32) !?Chart.
         }).paint(c, b),
         5 => return (Chart.RadialChart{
             .values = &.{
-                .{ .name = c.tr("设计"), .value = if (alternate) 36 else 86, .hidden = hidden[0] },
-                .{ .name = c.tr("实现"), .value = if (alternate) 30 else 72, .hidden = hidden[1] },
-                .{ .name = c.tr("测试"), .value = if (alternate) 18 else 53, .color = orange, .hidden = hidden[2] },
+                .{ .name = translate(.design), .value = if (alternate) 36 else 86, .hidden = hidden[0] },
+                .{ .name = translate(.build), .value = if (alternate) 30 else 72, .hidden = hidden[1] },
+                .{ .name = translate(.tests), .value = if (alternate) 18 else 53, .color = orange, .hidden = hidden[2] },
             },
             .options = options,
             .stacked = alternate,
             .hole = if (alternate) 0.70 else 0.46,
             .angle = if (alternate) 1.5 * std.math.pi else std.math.tau,
             .start = if (alternate) -0.75 * std.math.pi else 0,
-            .center_label = if (alternate) c.tr("完成度") else c.tr("平均进度"),
+            .center_label = if (alternate) translate(.progress) else translate(.average),
         }).paint(c, b),
         else => unreachable,
     }

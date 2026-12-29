@@ -28,7 +28,7 @@ pub const File = struct {
     table: ?csv.Table = null,
     parent_pom: []const u8 = "",
 
-    pub fn init(a: Allocator, mode: Mode, uri: []const u8, name: []const u8, text: []const u8) !File {
+    fn init(a: Allocator, mode: Mode, uri: []const u8, name: []const u8, text: []const u8) !File {
         var file: File = .{ .uri = uri, .name = name, .lines = try .init(a, text) };
         switch (mode) {
             .json => try json.parse(a, name, text, &file.index),

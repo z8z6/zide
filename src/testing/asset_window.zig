@@ -462,20 +462,19 @@ pub fn exercise(app: *App) !void {
             if (doc.binary.?.links.symbols.items.len == 0) return error.NoArchiveNames;
             if (hasRecordButton(s)) return error.SymbolDetailsVisible;
             browser_height = layer.browser.view.height;
-            try events.click(s, try events.target(s, .{ .panel_info = .browser }));
+            if (ui.bottom(layer.browser.view) + 21 > ui.bottom(layer.frame.body(.browser))) return error.MissingBrowserFooter;
             try events.click(s, try events.target(s, .{ .panel_info = .graph }));
         },
         44 => {
             if (!hasRecordButton(s) or layer.panel_info.contains(.hex)) return error.SymbolInspectorMissing;
-            if (layer.browser.view.height >= browser_height) return error.MissingBrowserInfo;
+            if (layer.browser.view.height != browser_height) return error.BrowserFooterChanged;
             try shot(app, "archive-info");
-            try events.click(s, try events.target(s, .{ .panel_info = .browser }));
             try events.click(s, try events.target(s, .{ .panel_info = .graph }));
             try events.click(s, try events.target(s, .{ .panel_info = .hex }));
         },
         45 => {
             if (hasRecordButton(s) or !layer.panel_info.contains(.hex)) return error.HexInfoFailed;
-            if (layer.browser.view.height != browser_height) return error.ReservedBrowserFooter;
+            if (layer.browser.view.height != browser_height) return error.BrowserFooterChanged;
             try events.click(s, try events.target(s, .{ .panel_info = .hex }));
             const uid = doc.uid;
             for (ws.entries(), 0..) |entry, i| {

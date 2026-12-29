@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) u8 {
         const i18n = @import("zide_ui").i18n;
         const captions = @import("strings.zig").catalog;
         Win.diagnostics.showErrorWithLabels(message orelse @errorName(err).ptr, .{
-            .heading = i18n.wide(captions.message("Zide 无法启动或继续渲染")),
-            .close = i18n.wide(i18n.shared.message("关闭")),
+            .heading = i18n.wide(captions.message(.zide_could_not_start_or_render_the_window)),
+            .close = i18n.wide(i18n.shared.message(.close)),
         });
         return 1;
     };

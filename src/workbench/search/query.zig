@@ -1,5 +1,6 @@
 //! Search opened buffers and the project index without copying filenames or
 //! source text into the result list. A live buffer shadows its on-disk entry.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Workspace = @import("../../editor/workspace.zig");
@@ -79,7 +80,7 @@ pub fn scopes(c: ui.Canvas, b: ui.Rect, selected: ui.Scope, panel: bool) !void {
             .action = if (panel) .{ .search_item = .{ .scope = scope } } else .{ .search_scope = scope },
             .label = if (compact) "" else c.tr(label),
             .icon = if (compact) icon else null,
-            .tip = if (compact) c.tr(label) else c.tr("切换搜索范围   Tab"),
+            .tip = if (compact) c.tr(label) else translate(.change_search_scope_tab),
         };
     }
     try c.segments(b, &items, @backingInt(selected));

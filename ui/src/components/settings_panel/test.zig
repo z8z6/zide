@@ -117,10 +117,13 @@ test "search matches terms across metadata, preserves original ids and reflows a
 
 test "existing panels share the application language and keep bilingual queries" {
     const i18n = @import("../../i18n.zig");
-    const catalog = comptime i18n.Catalog.init(.{ .{ "字体大小", "Font size" }, .{ "代码字号", "Code size" }, .{ "界面", "Interface" } });
+    const catalog = i18n.Catalog(.{
+        .zh = .{ .font_size = "字体大小", .code_size = "代码字号", .interface = "界面" },
+        .en = .{ .font_size = "Font size", .code_size = "Code size", .interface = "Interface" },
+    });
     const previous = i18n.language();
     defer i18n.setLanguage(previous);
-    i18n.setCatalog(&catalog);
+    i18n.setCatalog(catalog);
     defer i18n.setCatalog(null);
     var main: Fixture = .{};
     defer main.deinit();

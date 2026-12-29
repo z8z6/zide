@@ -1,5 +1,6 @@
 //! Dockable syntax palette inspector. The picker owns the HSV interaction,
 //! while this panel owns override inheritance and commit/rollback.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const Preferences = @import("store.zig");
 const Win = @import("win");
@@ -251,8 +252,8 @@ fn source(lang: Lang) []const u8 {
 fn sample(c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, lang: Lang) !void {
     const p = c.colors();
     const header = rect(b.x, b.y, b.width, 25);
-    try c.label(header, c.tr("实时预览"), 12, p.sub);
-    if (b.width > 128) try c.text(header, .{ .value = Nav.title(c, lang), .size = 11.5, .color = p.muted, .right = true });
+    try c.label(header, translate(.live_preview), 12, p.sub);
+    if (b.width > 128) try c.text(header, .{ .value = Nav.title(lang), .size = 11.5, .color = p.muted, .right = true });
     const box = rect(b.x, b.y + 28, b.width, b.height - 28);
     try c.border(box, p.line, 5, c.tone(0x151517, 0xf9fafc));
     const body = c.clipped(box.inset(5));
@@ -292,7 +293,7 @@ fn list(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme) !void {
     var highlight = area.listHighlight(@src(), .{ .radius = 4, .gap = 1 });
     for ([2][]const Role{ own, shared }, 0..) |group, section| {
         if (group.len == 0) continue;
-        const heading = if (section == 0) c.tr("语言特有") else if (self.lang == null) c.tr("通用配色") else c.tr("通用项目");
+        const heading = if (section == 0) translate(.language_specific) else if (self.lang == null) translate(.common_colors) else translate(.shared_roles);
         try area.label(rect(b.x + 14, y, w - 10, 30), heading, 11.5, p.muted);
         y += 30;
         for (group) |role| {
@@ -334,14 +335,14 @@ fn inspector(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, docu
     const value = scheme.resolve(theme, self.lang, self.role);
     const overridden = !scheme.rule(theme, self.lang, self.role).empty();
     if (self.drag_origin == null and self.picker.value() != value) self.picker.set(value);
-    const reset_label = c.tr(if (self.lang == null) "恢复默认" else "清除覆盖");
+    const reset_label = translate(if (self.lang == null) .reset else .inherit);
     const reset_w = if (w >= 260) @as(f32, 111) else 27;
     const reset = rect(x + w - reset_w, y + if (compact) @as(f32, 5) else 13, reset_w, 27);
-    if (reset_w > 30 and overridden) try area.textButton(reset, .color_reset, .{ .icon = .undo, .label = reset_label }) else if (overridden) try area.tool(reset, .color_reset, .undo, reset_label, false) else if (w >= 240) try area.text(reset, .{ .value = c.tr(if (theme == .dark) "深色主题" else "浅色主题"), .right = true, .size = 11.8, .color = p.muted });
+    if (reset_w > 30 and overridden) try area.textButton(reset, .color_reset, .{ .icon = .undo, .label = reset_label }) else if (overridden) try area.tool(reset, .color_reset, .undo, reset_label, false) else if (w >= 240) try area.text(reset, .{ .value = translate(if (theme == .dark) .dark_theme else .light_theme), .right = true, .size = 11.8, .color = p.muted });
     const name = rect(x, y + 7, w - (if (overridden or w >= 240) reset_w + 4 else 0), 28);
     try area.clipped(name).text(name, .{ .value = c.tr(label(self.role)), .size = 15.5, .face = .strong, .color = p.ink });
-    const state = if (overridden) c.tr("自定义样式") else if (self.lang == null) c.tr("主题默认") else if (self.role.base() != self.role and !scheme.rule(theme, self.lang, self.role.base()).empty()) c.tr(label(self.role.base())) else c.tr("继承通用");
-    if (!compact) try area.label(rect(x, y + 32, w, 22), try c.format("{s}  ·  {s}", .{ Nav.title(c, self.lang), state }), 11.6, p.muted);
+    const state = if (overridden) translate(.custom_style) else if (self.lang == null) translate(.theme_default) else if (self.role.base() != self.role and !scheme.rule(theme, self.lang, self.role.base()).empty()) c.tr(label(self.role.base())) else translate(.inherited);
+    if (!compact) try area.label(rect(x, y + 32, w, 22), try c.format("{s}  ·  {s}", .{ Nav.title(self.lang), state }), 11.6, p.muted);
     const style = scheme.fontStyle(theme, self.lang, self.role);
     self.bold.checked = style.bold;
     self.italic.checked = style.italic;
@@ -349,7 +350,7 @@ fn inspector(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, docu
     for ([_]*UI.components.Toggle{ &self.bold, &self.italic }, 0..) |toggle, i| {
         const left = if (stacked) x else x + span * f(i);
         const top = if (stacked) y + font_y + 26 * f(i) else y + font_y;
-        const label_text = if (span < 76) (if (i == 0) "B" else "I") else c.tr(if (i == 0) "加粗" else "斜体");
+        const label_text = if (span < 76) (if (i == 0) "B" else "I") else translate(if (i == 0) .bold else .italic);
         try area.text(rect(left, top, span - 39, 24), .{ .value = label_text, .size = 12.2, .font_style = .{ .bold = i == 0, .italic = i == 1 }, .color = p.ink });
         try area.toggle(rect(left + span - 39, top + 2, 34, 20), if (i == 0) .color_bold else .color_italic, toggle);
     }
@@ -390,7 +391,7 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, docu
     } else {
         const head = rect(body.x + 8, body.y + 4, body.width - 16, 26);
         const p = c.colors();
-        const tip = c.tr(if (self.choosing) "返回调色" else "选择配色项");
+        const tip = translate(if (self.choosing) .back_to_color_picker else .select_a_color_role);
         const bg = try c.buttonFace(head, .choose_role, tip, .{});
         try c.icon(rect(bg.x + 5, bg.y, 18, bg.height), .palette, 13, c.list.theme.iconColor(.palette));
         try c.label(rect(bg.x + 29, bg.y, bg.width - 55, bg.height), tip, 12, p.ink);

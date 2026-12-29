@@ -1,4 +1,6 @@
 //! A form with a live preview. Values remain in the controls.
+const translate = @import("strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Win = @import("win");
@@ -65,22 +67,21 @@ pub fn submit(self: *Fields, app: anytype) !void {
     if (!form.validate()) return;
     const desk = &app.desk;
     const window = desk.main.window;
-    const details = try UI.i18n.format(desk.allocator, @import("strings.zig").catalog.message("{s}\n{s} · {s}波 · 振幅 {d:.0}%\n周期数 {d:.1}  ·  速度 {d:.2}×  ·  相位差 {d:.0}°\n{s} · {s}"), .{
-        form.control(self.name).input.value(),                    UI.i18n.text(form.control(self.palette).select.current().?),
-        UI.i18n.text(form.control(self.shape).radio.current().?), form.control(self.amplitude).fader.value,
-        form.control(self.cycles).knob.value,                     form.control(self.speed).knob.value,
-        form.control(self.spread).knob.value,
-        if (form.control(self.animate).toggle.checked) UI.i18n.text("循环播放") else UI.i18n.text("静止"),
-        if (form.control(self.grid).checkbox.checked) UI.i18n.text("显示网格") else UI.i18n.text("隐藏网格"),
+    const details = try UI.i18n.format(desk.allocator, @import("strings.zig").catalog.message(.wave_amplitude_cycles_speed_phase_spread), .{
+        form.control(self.name).input.value(),                                                               UI.i18n.text(form.control(self.palette).select.current().?),
+        UI.i18n.text(form.control(self.shape).radio.current().?),                                            form.control(self.amplitude).fader.value,
+        form.control(self.cycles).knob.value,                                                                form.control(self.speed).knob.value,
+        form.control(self.spread).knob.value,                                                                if (form.control(self.animate).toggle.checked) translate(.loop_preview) else translate(.still),
+        if (form.control(self.grid).checkbox.checked) translate(.grid_visible) else translate(.grid_hidden),
     });
     defer desk.allocator.free(details);
     const host = app.dialogs();
     if (try host.confirm(.{ .title = "预设参数", .detail = details, .accept = "复制参数", .cancel_label = "返回" })) {
         Win.desktop.putText(window, desk.allocator, details) catch {
-            app.notifyCaption(true, "无法写入剪贴板");
+            app.notifyCaption(true, .could_not_write_to_clipboard);
             return;
         };
-        app.notifyCaption(false, "已复制预设参数");
+        app.notifyCaption(false, .preset_copied);
     }
 }
 
@@ -100,7 +101,7 @@ fn preview(self: *Fields, canvas: anytype, box: ui.Rect) !void {
     try c.fittedTitle(rect(inner.x, box.y + 10, inner.width - 82, 23), form.control(self.name).input.value(), 13.4, .strong, colors.ink);
     const right = ui.right(inner);
     try c.fill(rect(right - 65, box.y + 18, 6, 6), if (moving) ink else colors.muted, 3);
-    try c.label(rect(right - 52, box.y + 10, 52, 22), if (moving) c.tr("播放中") else c.tr("已暂停"), 11.8, colors.sub);
+    try c.label(rect(right - 52, box.y + 10, 52, 22), if (moving) translate(.playing) else sharedText(.paused), 11.8, colors.sub);
     const plot = rect(inner.x, box.y + 38, inner.width, box.height - 58);
     if (plot.empty()) return;
     if (form.control(self.grid).checkbox.checked) {

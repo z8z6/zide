@@ -1,4 +1,6 @@
 //! Components that use host services. Images are opened inside the gallery.
+const translate = @import("strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Win = @import("win");
@@ -55,7 +57,7 @@ pub fn openFile(self: *Tools, app: anytype, path: []const u8) void {
     if (!UI.Image.supportsPath(path)) return app.notify(false, path);
     const a = app.desk.allocator;
     const image = UI.Image.load(a, app.desk.io, path, .{ .max_side = 3072, .max_pixels = 6 * 1024 * 1024 }) catch
-        return app.notifyCaption(true, "无法预览这张图片");
+        return app.notifyCaption(true, .could_not_preview_this_image);
     self.closePreview(a);
     self.image = image;
     self.browser.filtering = false;
@@ -90,8 +92,8 @@ pub fn paint(self: *Tools, c: Canvas, b: ui.Rect, page: types.Page, focused: boo
                 .map = browserAction,
                 .file_icon = icon,
                 .tools = &.{
-                    .{ .action = .refresh, .icon = .refresh, .tip = c.tr("刷新目录") },
-                    .{ .action = .open_root, .icon = .folder_open, .tip = c.tr("选择其他目录") },
+                    .{ .action = .refresh, .icon = .refresh, .tip = translate(.refresh_folder) },
+                    .{ .action = .open_root, .icon = .folder_open, .tip = translate(.choose_another_folder) },
                 },
             }),
         .performance => {
@@ -119,12 +121,12 @@ pub fn paint(self: *Tools, c: Canvas, b: ui.Rect, page: types.Page, focused: boo
         .terminal => try self.terminal.paint(area, bounds, focused, terminalAction),
         .dialogs => {
             const items = [_]struct { Action, ui.Icon, []const u8, []const u8 }{
-                .{ .confirm, .check, c.tr("确认框"), c.tr("返回确认或取消的操作结果") },
-                .{ .file, .file, c.tr("选择文件"), c.tr("只读取选中的文件路径") },
-                .{ .folder, .folder_open, c.tr("选择文件夹"), c.tr("支持同时选择多个目录") },
-                .{ .message, .bell, c.tr("普通通知"), c.tr("弹出一条消息，2 秒后自动消失") },
-                .{ .failure, .error_circle, c.tr("错误通知"), c.tr("预览一条错误消息") },
-                .{ .history, .outline, c.tr("通知记录"), c.tr("查看或清空本次会话中的通知") },
+                .{ .confirm, .check, translate(.confirmation), translate(.get_a_confirm_or_cancel_result) },
+                .{ .file, .file, translate(.choose_file), translate(.read_only_the_selected_path) },
+                .{ .folder, .folder_open, sharedText(.select_folder), translate(.select_several_folders_at_once) },
+                .{ .message, .bell, translate(.notification), translate(.display_a_message_for_two_seconds) },
+                .{ .failure, .error_circle, translate(.error_notification), translate(.preview_an_error_message) },
+                .{ .history, .outline, translate(.notification_history), translate(.review_or_clear_this_sessions_messages) },
             };
             const w = @min(636, bounds.width - 24);
             const step = @min(72, bounds.height / items.len);
@@ -161,8 +163,8 @@ pub fn activate(self: *Tools, app: anytype, action: Action, double: bool) !void 
         .spectrum => self.spectrum_demo = !self.spectrum_demo,
         .pause => self.monitor.pause(),
         .reset => self.monitor.clear(),
-        .message => app.notifyCaption(false, "这条通知会在 2 秒后关闭，仍可在通知记录中查看。"),
-        .failure => app.notifyCaption(true, "错误消息示例。没有文件被修改。"),
+        .message => app.notifyCaption(false, .this_notification_closes_in_two_seconds_you_can),
+        .failure => app.notifyCaption(true, .sample_error_all_files_are_unchanged),
         .history => {
             app.toasts.dismissAll();
             self.history_open = true;
@@ -170,8 +172,8 @@ pub fn activate(self: *Tools, app: anytype, action: Action, double: bool) !void 
         .clear => self.history.clear(),
         .dismiss => self.history_open = false,
         .confirm => {
-            const accepted = try app.dialogs().confirm(.{ .title = "发送一条示例通知？", .detail = UI.i18n.text("确认后，通知会出现在主窗口右下角。"), .accept = "发送" });
-            if (accepted) app.notifyCaption(false, "已确认发送示例通知。");
+            const accepted = try app.dialogs().confirm(.{ .title = "发送一条示例通知？", .detail = translate(.a_notification_will_appear_at_the_bottom_right), .accept = "发送" });
+            if (accepted) app.notifyCaption(false, .sample_notification_sent);
         },
         .file, .folder, .open_root => {
             const selected = try UI.FilePicker.pick(app.dialogs(), a, .{

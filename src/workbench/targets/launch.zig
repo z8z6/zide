@@ -1,6 +1,7 @@
 //! Run and debug configuration editor for both program and test targets.
 //! Draft text belongs to the dock, so rescanning the catalog cannot dangle
 //! references, and switching output channels never touches unsaved fields.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const Win = @import("win");
@@ -217,7 +218,7 @@ fn fromTarget(self: *Panel, app: *App, all: bool) !void {
 fn seed(self: *Panel, layer: *Layer, ctx: m.Context, item: ?m.Target) !void {
     const t = if (item) |target_item| target_item.name else "";
     var title: [320]u8 = undefined;
-    const label = if (t.len != 0) t else if (self.kind == .run) ctx.title else std.fmt.bufPrint(&title, "{s} · {s}", .{ ctx.title, @import("zide_ui").i18n.text("全部测试") }) catch ctx.title;
+    const label = if (t.len != 0) t else if (self.kind == .run) ctx.title else std.fmt.bufPrint(&title, "{s} · {s}", .{ ctx.title, translate(.run_all) }) catch ctx.title;
     try self.load(layer.allocator, .{ .name = label, .key = ctx.key, .target = t, .number = if (item) |target_item| target_item.number else 0, .before_build = defaultBuild(ctx, item, self.kind) }, false);
 }
 fn save(self: *Panel, app: *App, remove: bool) !void {

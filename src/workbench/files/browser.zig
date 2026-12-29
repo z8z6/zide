@@ -1,5 +1,7 @@
 //! Adapt the editor's existing file index, syntax thumbnails and commands.
 //! The generic browser owns the navigation, interaction and all chrome.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const messages = @import("../../strings.zig").catalog;
 const std = @import("std");
 const Scheme = @import("../../editor/colors.zig");
@@ -102,7 +104,50 @@ fn exactName(name: []const u8, query: []const u8) bool {
     return std.mem.find(u8, name, query) != null;
 }
 
-pub fn paint(view: *Browser, c: ui.Canvas, bounds: ui.Rect, ws: *Workspace, scheme: *const Scheme, images: *Images, show_info: bool) !void {
+/// Never stat the directory tree to draw the footer. Resolve only selected
+/// files, in bounded batches, and invalidate on selection, refresh or save.
+pub const SelectionSize = struct {
+    key: ?Key = null,
+    next: usize = 0,
+    bytes: ?u64 = null,
+
+    const Key = struct { primary: usize, revision: ?u64, tree: u64, source: u64 };
+
+    pub fn get(self: *SelectionSize, ws: *const Workspace, view: *const Browser, selection: *const Browser.Selection) ?u64 {
+        const primary = view.selected orelse {
+            self.* = .{};
+            return null;
+        };
+        const key = Key{
+            .primary = primary,
+            .revision = if (view.multi_select) selection.revision else null,
+            .tree = ws.tree_version,
+            .source = ws.files.source_version,
+        };
+        if (self.key == null or !std.meta.eql(self.key.?, key)) self.* = .{ .key = key };
+        const ids = if (view.multi_select) selection.ids.items else &[_]usize{primary};
+        const entries = ws.entries();
+        const stop = @min(ids.len, self.next + 24);
+        while (self.next < stop) : (self.next += 1) {
+            const i = ids[self.next];
+            if (i >= entries.len or entries[i].folder) continue;
+            const entry = &entries[i];
+            const n = if (ws.remote() != null) entry.remote_size orelse continue else blk: {
+                const stat = std.Io.Dir.cwd().statFile(ws.io, entry.path, .{}) catch continue;
+                if (stat.kind != .file) continue;
+                break :blk stat.size;
+            };
+            self.bytes = (self.bytes orelse 0) +| n;
+        }
+        return if (self.next == ids.len) self.bytes else null;
+    }
+};
+
+pub fn paint(layer: *@import("../layers.zig").Layer, c: ui.Canvas, bounds: ui.Rect, scheme: *const Scheme) !void {
+    const view = &layer.browser;
+    const page = layer.views.active();
+    const ws = &layer.ws;
+    const images = &layer.thumbnails;
     if (c.interactive) images.begin(ws.allocator, 0);
     defer if (c.interactive) images.finish();
     const context = Preview{ .scheme = scheme, .ws = ws, .images = images };
@@ -114,25 +159,26 @@ pub fn paint(view: *Browser, c: ui.Canvas, bounds: ui.Rect, ws: *Workspace, sche
         .items = ws.mutableEntries(),
         .roots = folders.paths,
         .labels = folders.labels,
-        .title = if (multi) try c.formatText(messages.message("{s}工作区  ·  {d}"), .{ if (folders.dirty) "• " else "", folders.paths.len }) else folders.labels[0],
+        .title = if (multi) try c.formatText(messages.message(.workspace), .{ if (folders.dirty) "• " else "", folders.paths.len }) else folders.labels[0],
         .hint = folders.file orelse "",
-        .home = if (multi) c.tr("工作区") else c.tr("项目"),
-        .search = if (multi) c.tr("搜索工作区") else c.tr("搜索项目"),
+        .home = if (multi) sharedText(.workspace) else translate(.project),
+        .search = if (multi) translate(.search_workspace) else translate(.search_project),
         .truncated = ws.files.truncated,
     };
     const tools = [_]Browser.Tool(ui.Action){
-        .{ .action = .cmd(.refresh), .icon = .refresh, .tip = c.tr("刷新工作区"), .min_width = 286 },
-        .{ .action = .cmd(if (remote) .remote_folder else .add_folders), .icon = .folder_add, .tip = if (remote) c.tr("新建远程文件夹") else c.tr("添加文件夹到工作区"), .min_width = 365 },
-        .{ .action = .cmd(.remote_search), .icon = .search, .tip = c.tr("搜索远程内容"), .min_width = 442 },
-        .{ .action = .cmd(.remote_rename), .icon = .rename, .tip = c.tr("重命名选中文件"), .min_width = 442 },
-        .{ .action = .cmd(.remote_delete), .icon = .trash, .tip = c.tr("删除选中文件…"), .min_width = 442 },
+        .{ .action = .cmd(.refresh), .icon = .refresh, .tip = translate(.refresh_workspace), .min_width = 286 },
+        .{ .action = .cmd(if (remote) .remote_folder else .add_folders), .icon = .folder_add, .tip = if (remote) translate(.new_remote_folder) else translate(.add_folder_to_workspace), .min_width = 365 },
+        .{ .action = .cmd(.remote_search), .icon = .search, .tip = translate(.search_remote_contents), .min_width = 442 },
+        .{ .action = .cmd(.remote_rename), .icon = .rename, .tip = translate(.rename_selected_file), .min_width = 442 },
+        .{ .action = .cmd(.remote_delete), .icon = .trash, .tip = translate(.delete_selected_file), .min_width = 442 },
     };
     try view.paint(c, bounds, source, .{
         .map = map,
-        .primary = .{ .action = .cmd(.new_file), .label = c.tr("新建"), .tip = c.tr("新建文件") },
+        .primary = .{ .action = .cmd(.new_file), .label = translate(.new), .tip = translate(.new_file) },
         .tools = if (remote) &tools else tools[0..2],
-        .info = @import("../panel_info.zig").control(c, .browser, show_info, if (source.truncated) c.tr("已达到显示上限") else null),
-        .remove_root_tip = c.tr("从工作区移除文件夹，保留磁盘文件"),
+        .selection = &page.browser_selection,
+        .selected_bytes = page.browser_size.get(ws, view, &page.browser_selection),
+        .remove_root_tip = translate(.remove_folder_from_workspace_and_keep_files_on),
         .file_icon = Icons.file,
         .preview_provider = .{ .context = &context, .icon = openIcon, .paint = preview },
     });

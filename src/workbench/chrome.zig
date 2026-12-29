@@ -1,3 +1,4 @@
+const translate = @import("../strings.zig").tr;
 const std = @import("std");
 const ui = @import("interface.zig");
 const Frame = @import("layout/frame.zig");
@@ -118,7 +119,7 @@ fn title(self: *Chrome, c: Canvas, window: *Window) !void {
         var highlight = c.listHighlight(@src(), .{});
         inline for (Toolbar.title_items) |item| {
             const busy = self.building and item.cmd == .build_menu;
-            const label = if (busy) c.tr("构建中") else c.tr(item.name);
+            const label = if (busy) translate(.build_in_progress) else c.tr(item.name);
             const r = rect(x, y - 13, @max(45, @ceil(c.font(.ui, 13).width(label)) + 18), 26);
             try ui.ToolbarMenu.barButton(c, &highlight, r, .cmd(item.cmd), label, self.active_menu == item.cmd);
             x += r.width;
@@ -126,13 +127,13 @@ fn title(self: *Chrome, c: Canvas, window: *Window) !void {
         try highlight.paint();
     } else {
         const button = rect(x, y - 13, 47, 26);
-        try ui.ToolbarMenu.button(c, button, .cmd(.main_menu), c.tr("菜单"), self.active_menu != null);
+        try ui.ToolbarMenu.button(c, button, .cmd(.main_menu), translate(.menu), self.active_menu != null);
         x += 49;
     }
     window.drag_left = x;
     const end = (try systemButtons(c, window)) - 66;
     const workspaces = rect(end, y - 13, 65, 26);
-    const state = try c.state(workspaces, .cmd(.layer_overview), c.tr("工作层总览"));
+    const state = try c.state(workspaces, .cmd(.layer_overview), translate(.layer_overview));
     const top = try ui.Keycap.surface(c, workspaces.inset(1), .toolbar(), state);
     const heat = state.heat orelse 0;
     try c.text(top, .{ .value = try c.format("{d} / {d}", .{ self.layer_index + 1, self.layer_count }), .face = .code, .size = 12.1, .centered = true, .color = mix(if (self.layer_count > 1) self.layer_tint else colors.sub, colors.ink, heat) });
@@ -143,10 +144,10 @@ fn overviewTitle(_: *Chrome, c: Canvas, window: *Window) !void {
     const b = c.clip;
     const y = ui.cy(b);
     const left = try brand(c, window);
-    const back = rect(left + 2, y - 13, @max(85, c.font(.ui, 12.6).width(c.tr("返回编辑器")) + 20), 26);
-    const state = try c.state(back, .cmd(.layer_overview), c.tr("返回当前项目   Esc"));
+    const back = rect(left + 2, y - 13, @max(85, c.font(.ui, 12.6).width(translate(.back_to_editor)) + 20), 26);
+    const state = try c.state(back, .cmd(.layer_overview), translate(.return_to_current_project_esc));
     const top = try ui.Keycap.surface(c, back, .toolbar(), state);
-    try c.center(top, c.tr("返回编辑器"), 12.6, mix(colors.sub, colors.ink, state.heat orelse 0));
+    try c.center(top, translate(.back_to_editor), 12.6, mix(colors.sub, colors.ink, state.heat orelse 0));
     const end = try systemButtons(c, window);
     window.drag_left = right(back);
     window.drag_right = end;

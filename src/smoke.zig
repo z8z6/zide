@@ -1,5 +1,6 @@
 //! Native integration test. All input stays inside this instance and all
 //! written data is confined to the build cache.
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const Win = @import("win");
 const Vulkan = @import("vulkan");
@@ -739,6 +740,8 @@ pub fn exercise(app: *App) !void {
         49 => {
             if (!try awaitText(app, "PS ")) return;
             const ws = &app.layer.ws;
+            if (s.focused and app.layer.terminal.current().?.screen.cursor_visible)
+                try events.checkInputCaret(s, app.layer.frame.body(.terminal));
             if (!std.ascii.eqlIgnoreCase(app.layer.terminal.current().?.cwd, ws.folders.paths[1])) return error.BadTerminalCwd;
             try events.typeText(s, "Write-Output ('Zide ' + (6 * 7))");
             try key(s, api.VK_RETURN, .{});
@@ -1465,7 +1468,7 @@ fn exerciseSettings(app: *App, s: *App.Surface) !bool {
         },
         50 => {
             const notice = app.overlay.notifications.latest() orelse return error.MissingShortcutNotification;
-            if (!app.overlay.notifications.at(0).failed or std.mem.find(u8, notice, ui.i18n.text("保存")) == null) return error.WrongShortcutNotification;
+            if (!app.overlay.notifications.at(0).failed or std.mem.find(u8, notice, sharedText(.save)) == null) return error.WrongShortcutNotification;
             for (s.list.commands.items) |cmd| {
                 if (cmd.paint == .text and std.mem.eql(u8, cmd.paint.text.value, notice)) return error.InlineShortcutNotification;
             }

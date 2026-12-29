@@ -1,5 +1,6 @@
 //! Shared, file-coordinate inspector for PE sections/directories and ELF
 //! sections/program headers. The same information survives a narrow dock.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Info = @import("../../editor/binary/info.zig");
@@ -65,19 +66,19 @@ pub fn detail(c: ui.Canvas, b: ui.Rect, info: *const Info, s: *const Section, ki
     const code: ?usize = if (kind == .program or info.segments) info.programCode(s) else if (kind == .section and info.codeRange(s) != null) s.offset else null;
     const reserved: f32 = if (code != null) 80 else 52;
     try c.fittedTitle(rect(x, b.y + 1, b.width - reserved, 24), title, 12, .code, if (s.executable) p.sky else p.ink);
-    if (code) |at| try c.flatTool(rect(jump.x - 28, jump.y, jump.width, jump.height), .{ .binary = .{ .code = at } }, .instructions, c.tr("打开文件反汇编"), false);
-    try c.flatTool(jump, .{ .binary = .{ .record = s.header } }, .crosshair, try c.format("{s}  0x{X}", .{ c.tr("跳转至表项"), s.header }), false);
+    if (code) |at| try c.flatTool(rect(jump.x - 28, jump.y, jump.width, jump.height), .{ .binary = .{ .code = at } }, .instructions, translate(.open_file_disassembly), false);
+    try c.flatTool(jump, .{ .binary = .{ .record = s.header } }, .crosshair, try c.format("{s}  0x{X}", .{ translate(.go_to_table_record), s.header }), false);
     const disk = if (s.size != 0) try c.format("0x{X}   {d} B", .{ s.offset, s.size }) else "—";
     const mapped = try location(c, info, s);
-    const flags = if (kind == .directory) try c.format("{s}  0x{X}", .{ c.tr("头部偏移"), s.header }) else try c.format("{s}  0x{X}    {s}  {d}", .{ c.tr("标志"), s.flags, c.tr("对齐"), s.alignment });
+    const flags = if (kind == .directory) try c.format("{s}  0x{X}", .{ translate(.header_offset), s.header }) else try c.format("{s}  0x{X}    {s}  {d}", .{ translate(.flags), s.flags, translate(.align_label), s.alignment });
     const extra = try mapNames(c, info, s, kind);
     const wide = b.width >= 425;
     const lines = [_][]const u8{
-        if (wide) try c.format("{s}  {s}    ·    {s}   {d} B", .{ c.tr("文件"), disk, mapped, s.virtual_size }) else try c.format("{s}  {s}", .{ c.tr("文件"), disk }),
+        if (wide) try c.format("{s}  {s}    ·    {s}   {d} B", .{ translate(.file), disk, mapped, s.virtual_size }) else try c.format("{s}  {s}", .{ translate(.file), disk }),
         if (wide) flags else try c.format("{s}   {d} B", .{ mapped, s.virtual_size }),
         if (!wide) flags else if (extra.len > 0) extra else if (s.physical) |addr|
-            try c.format("PA 0x{X}    ·    {s}  0x{X}", .{ addr, c.tr("头部偏移"), s.header })
-        else if (s.stride != 0 or s.link != 0) try c.format("sh_link  {d}     sh_entsize  {d}", .{ s.link, s.stride }) else if (info.file_alignment != 0) try c.format("{s}  0x{X}     FileAlign  {d}", .{ c.tr("头部偏移"), s.header, info.file_alignment }) else try c.format("{s}  0x{X}", .{ c.tr("头部偏移"), s.header }),
+            try c.format("PA 0x{X}    ·    {s}  0x{X}", .{ addr, translate(.header_offset), s.header })
+        else if (s.stride != 0 or s.link != 0) try c.format("sh_link  {d}     sh_entsize  {d}", .{ s.link, s.stride }) else if (info.file_alignment != 0) try c.format("{s}  0x{X}     FileAlign  {d}", .{ translate(.header_offset), s.header, info.file_alignment }) else try c.format("{s}  0x{X}", .{ translate(.header_offset), s.header }),
         if (wide) "" else extra,
     };
     for (lines, 0..) |text, i| {

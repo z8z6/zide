@@ -5,10 +5,13 @@
 </p>
 
 <p align="center">
+  <a href="README.en.md" lang="en">English</a> ·
   <a href="docs/README.md#启动">开始使用</a> ·
   <a href="docs/README.md">使用手册</a> ·
   <a href="LICENSE">MIT 许可证</a>
 </p>
+
+> 目前，Zide 的代码主要由 Codex 编写，我正在逐步审查代码并进行手动测试，力求为大家带来良好的使用体验。
 
 **流畅编辑**　开启语义高亮和代码缩略图，在 2,202 行源码中连续滚动，本机实测平均每帧 **0.815 ms**。
 

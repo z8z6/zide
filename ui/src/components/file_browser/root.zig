@@ -35,6 +35,7 @@ pub fn identity(action: Action) Action {
 
 dir: ?usize = null,
 selected: ?usize = null,
+multi_select: bool = false,
 history: [48]?usize = @splat(null),
 history_count: usize = 1,
 history_position: usize = 0,
@@ -64,6 +65,66 @@ reveal: bool = false,
 track: ui.Rect = .{},
 thumb: ui.Rect = .{},
 filter_rect: ui.Rect = .{},
+
+/// The optional selection belongs to the host's view. A copied browser
+/// retains no pointers to another view's allocations.
+pub const Selection = struct {
+    ids: std.ArrayList(usize) = .empty,
+    anchor: usize = 0,
+    revision: u64 = 0,
+
+    pub fn deinit(self: *Selection, a: std.mem.Allocator) void {
+        self.ids.deinit(a);
+    }
+
+    fn lowerBound(self: *const Selection, id: usize) usize {
+        var lo: usize = 0;
+        var hi = self.ids.items.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.ids.items[mid] < id) lo = mid + 1 else hi = mid;
+        }
+        return lo;
+    }
+
+    pub fn contains(self: *const Selection, id: usize) bool {
+        const i = self.lowerBound(id);
+        return i < self.ids.items.len and self.ids.items[i] == id;
+    }
+
+    pub fn extend(self: *Selection, a: std.mem.Allocator, view: *Browser, items: anytype, id: usize, range: bool) !void {
+        if (id >= items.len) return;
+        if (!view.multi_select) {
+            self.ids.clearRetainingCapacity();
+            self.anchor = view.selected orelse id;
+            if (view.selected) |old| try self.ids.append(a, old);
+        }
+        if (range) {
+            const first = @min(id, self.anchor);
+            const last = @max(id, self.anchor);
+            var cursor = data.Range.init(items, view.dir, view.len != 0);
+            var next: std.ArrayList(usize) = .empty;
+            errdefer next.deinit(a);
+            while (cursor.next(items)) |i| {
+                if (i > last) break;
+                if (i >= first and view.matches(&items[i])) try next.append(a, i);
+            }
+            self.ids.deinit(a);
+            self.ids = next;
+        } else {
+            const pos = self.lowerBound(id);
+            if (pos < self.ids.items.len and self.ids.items[pos] == id) {
+                _ = self.ids.orderedRemove(pos);
+            } else try self.ids.insert(a, pos, id);
+            self.anchor = id;
+        }
+        view.selected = if (self.contains(id)) id else self.ids.getLastOrNull();
+        view.multi_select = view.selected != null;
+        view.focused = true;
+        view.filtering = false;
+        self.revision +%= 1;
+    }
+};
 
 pub fn rootIndex(self: *const Browser, items: anytype) ?usize {
     const id = self.selected orelse self.dir orelse return null;
@@ -100,6 +161,7 @@ pub fn enter(self: *Browser, dir: ?usize) void {
     self.set(dir);
 }
 fn set(self: *Browser, dir: ?usize) void {
+    self.multi_select = false;
     self.dir = dir;
     self.zoom_delta = 0;
     self.path_offset = 0;
@@ -131,6 +193,7 @@ pub fn navigate(self: *Browser, items: anytype, cmd: Navigation) void {
     }
 }
 pub fn append(self: *Browser, bytes: []const u8) void {
+    self.multi_select = false;
     if (bytes.len > self.query.len - self.len or !std.unicode.utf8ValidateSlice(bytes) or std.mem.findAny(u8, bytes, "\x00\r\n") != null) return;
     @memcpy(self.query[self.len..][0..bytes.len], bytes);
     self.len += bytes.len;
@@ -138,6 +201,7 @@ pub fn append(self: *Browser, bytes: []const u8) void {
     self.selected = null;
 }
 pub fn backspace(self: *Browser) void {
+    self.multi_select = false;
     self.len = columns.prev(self.query[0..self.len], self.len);
     self.first = 0;
     self.selected = null;
@@ -150,6 +214,7 @@ pub fn matches(self: *const Browser, e: anytype) bool {
     return std.ascii.findIgnoreCase(name, query) != null;
 }
 pub fn step(self: *Browser, items: anytype, offset: isize) void {
+    self.multi_select = false;
     var chosen: usize = 0;
     var n: usize = 0;
     const range = data.Range.init(items, self.dir, self.len != 0);
@@ -195,6 +260,7 @@ pub fn activate(self: *Browser, items: anytype, action: Action, double: bool) ?u
         .navigate => |cmd| self.navigate(items, cmd),
         .select => |i| {
             if (i >= items.len) return null;
+            self.multi_select = false;
             self.selected = i;
             if (double) {
                 if (!items[i].folder) return i;
@@ -359,5 +425,6 @@ pub fn paint(self: *Browser, canvas: anytype, bounds: ui.Rect, source: anytype, 
     if (self.selected) |i| if (i >= source.items.len) {
         self.selected = null;
     };
+    if (self.selected == null) self.multi_select = false;
     try drawing.paint(self, canvas, bounds, source, options);
 }

@@ -1,4 +1,5 @@
 //! Map terminal actions to the workbench's dock, commands and workspace.
+const translate = @import("../strings.zig").tr;
 const ui = @import("interface.zig");
 const App = @import("app.zig");
 const Component = @import("zide_ui").Terminal;
@@ -18,7 +19,7 @@ pub fn confirmPaste(ctx: *anyopaque) anyerror!bool {
     const app: *App = @ptrCast(@alignCast(ctx));
     return @import("confirmation.zig").confirm(app, .{
         .title = "粘贴多行内容到终端？",
-        .detail = ui.i18n.text("剪贴板中包含换行符，粘贴后可能会直接执行命令。"),
+        .detail = translate(.line_breaks_in_the_clipboard_may_run_commands),
         .accept = "继续粘贴",
         .danger = true,
     });

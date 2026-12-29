@@ -1,5 +1,6 @@
 //! Session-only history for the status bar. Keeping the payload in a fixed
 //! ring lets error reporting work even when allocating memory has failed.
+const translate = @import("../messages.zig").tr;
 const std = @import("std");
 const api = @import("win").api;
 const ui = @import("controls.zig");
@@ -37,19 +38,20 @@ const Buffer = struct {
 };
 
 pub const Message = struct {
-    original: Buffer = .{},
-    translated: Buffer = .{},
+    texts: std.EnumArray(i18n.Language, Buffer) = .initFill(.{}),
     failed: bool = false,
     time: [8]u8 = undefined,
 
     pub fn format(self: *Message, failed: bool, comptime fmt: []const u8, args: anytype) void {
-        self.original.write(fmt, args);
-        self.translated.len = 0;
+        // Clear stale translations when this history slot is reused.
+        for (&self.texts.values) |*buf| buf.len = 0;
+        self.texts.getPtr(i18n.source_language).write(fmt, args);
         self.failed = failed;
     }
 
     pub fn text(self: *const Message) []const u8 {
-        const active = if (self.translated.len != 0 and i18n.language() == .en) &self.translated else &self.original;
+        const translated = self.texts.getPtrConst(i18n.language());
+        const active = if (translated.len != 0) translated else self.texts.getPtrConst(i18n.source_language);
         return active.data[0..active.len];
     }
 };
@@ -72,16 +74,19 @@ pub fn push(self: *History, failed: bool, comptime fmt: []const u8, args: anytyp
     return self.pushAt(now(), failed, fmt, args);
 }
 
-/// Unlike a format string, either caption may contain literal braces or
-/// text from an external tool. Copy both now, before the next UI frame.
+/// Copy borrowed captions as literal text, including braces from external tools.
 pub fn pushText(self: *History, failed: bool, value: i18n.Message) *const Message {
     const msg = &self.items[self.next];
-    _ = self.push(failed, "{s}", .{value.zh});
-    if (!std.mem.eql(u8, value.zh, value.en)) msg.translated.write("{s}", .{value.en});
+    const source = value.get(i18n.source_language);
+    _ = self.push(failed, "{s}", .{source});
+    for (i18n.languages) |lang| {
+        if (lang != i18n.source_language and !std.mem.eql(u8, source, value.get(lang)))
+            msg.texts.getPtr(lang).write("{s}", .{value.get(lang)});
+    }
     return msg;
 }
 
-/// Store both renderings at submission. A language change can update existing
+/// Store each rendering at submission. A language change can update existing
 /// popups and history without retaining references to transient arguments.
 pub fn pushLocalized(self: *History, failed: bool, comptime pattern: i18n.Message, args: anytype) *const Message {
     return self.pushLocalizedAt(now(), failed, pattern, args);
@@ -89,8 +94,12 @@ pub fn pushLocalized(self: *History, failed: bool, comptime pattern: i18n.Messag
 
 pub fn pushLocalizedAt(self: *History, stamp: [8]u8, failed: bool, comptime pattern: i18n.Message, args: anytype) *const Message {
     const msg = &self.items[self.next];
-    _ = self.pushAt(stamp, failed, pattern.zh, args);
-    if (comptime !std.mem.eql(u8, pattern.zh, pattern.en)) msg.translated.write(pattern.en, args);
+    const source = comptime pattern.get(i18n.source_language);
+    _ = self.pushAt(stamp, failed, source, args);
+    inline for (i18n.languages) |lang| {
+        if (comptime !std.mem.eql(u8, source, pattern.get(lang)))
+            msg.texts.getPtr(lang).write(pattern.get(lang), args);
+    }
     return msg;
 }
 
@@ -144,17 +153,17 @@ pub fn paint(self: *History, c: anytype, inset: f32, offset: f32, actions: Actio
     const x = box.x + 13;
     const end = ui.right(box);
     try c.icon(rect(x, box.y, 18, 40), .bell, 16, c.list.theme.iconColor(.bell));
-    try c.strong(rect(x + 26, box.y, 92, 40), c.tr("通知"), 14, colors.ink);
+    try c.strong(rect(x + 26, box.y, 92, 40), translate(.notifications), 14, colors.ink);
     if (self.count > 0) {
-        try c.code(rect(x + 36 + c.font(.strong, 14).width(c.tr("通知")), box.y, 35, 40), try c.format("{d}", .{self.count}), 11.9, colors.muted);
+        try c.code(rect(x + 36 + c.font(.strong, 14).width(translate(.notifications)), box.y, 35, 40), try c.format("{d}", .{self.count}), 11.9, colors.muted);
         const clear_button = rect(end - 87, box.y + 8, 44, 24);
-        const top = try c.buttonFace(clear_button, actions.clear, c.tr("清空通知"), .{ .profile = .button, .travel = 1.6 });
-        try c.center(top, c.tr("清空"), 12, colors.ink);
+        const top = try c.buttonFace(clear_button, actions.clear, translate(.clear_all_notifications), .{ .profile = .button, .travel = 1.6 });
+        try c.center(top, translate(.clear), 12, colors.ink);
     }
-    try c.flatTool(rect(end - 35, box.y + 7, 26, 26), actions.dismiss, .close, c.tr("关闭   Esc"), false);
+    try c.flatTool(rect(end - 35, box.y + 7, 26, 26), actions.dismiss, .close, translate(.close_esc), false);
     try c.hline(box.x + 1, box.y + 40, width - 2, colors.edge);
     if (rows == 0) {
-        try c.center(rect(box.x, box.y + 40, width, h - 40), c.tr("暂无通知"), 12.5, colors.muted);
+        try c.center(rect(box.x, box.y + 40, width, h - 40), translate(.no_notifications), 12.5, colors.muted);
         return box;
     }
     const body = c.clipped(rect(box.x, box.y + 41, width, h - 42));
@@ -170,7 +179,7 @@ pub fn paint(self: *History, c: anytype, inset: f32, offset: f32, actions: Actio
         if (can_copy) try body.icon(rect(end - 121, y + 4, 22, 20), .copy, 13, ui.mix(colors.muted, colors.ink, heat));
         const color = if (msg.failed) colors.red else colors.sky;
         try body.icon(rect(x, y + 5, 17, 19), if (msg.failed) .error_circle else .info, 15, color);
-        try body.label(rect(x + 25, y + 5, 63, 19), if (msg.failed) c.tr("错误") else c.tr("消息"), 11.7, color);
+        try body.label(rect(x + 25, y + 5, 63, 19), if (msg.failed) translate(.error_label) else translate(.message), 11.7, color);
         try body.text(rect(end - 92, y + 5, 76, 19), .{ .value = &msg.time, .face = .code, .color = colors.muted, .right = true, .size = 11.4 });
         const preview = std.mem.trimEnd(u8, std.mem.sliceTo(msg.text(), '\n'), "\r");
         try body.label(rect(x + 25, y + 23, width - 55, 22), preview, 12.3, colors.ink);
@@ -189,7 +198,7 @@ test "localized notifications survive a language change and ring reuse" {
     defer i18n.setLanguage(initial);
     var history: History = .{};
     i18n.setLanguage(.zh);
-    const message = history.pushLocalizedAt("10:30:00".*, false, .{ .zh = "已保存 {s}", .en = "Saved {s}" }, .{"设置.zig"});
+    const message = history.pushLocalizedAt("10:30:00".*, false, .init(.{ .zh = "已保存 {s}", .en = "Saved {s}" }), .{"设置.zig"});
     try t.expectEqualStrings("已保存 设置.zig", message.text());
     i18n.setLanguage(.en);
     try t.expectEqualStrings("Saved 设置.zig", history.latest().?);

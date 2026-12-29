@@ -31,6 +31,31 @@ pub const Clipboard = struct {
     }
 };
 
+pub fn checkInputCaret(s: anytype, bounds: ui.Rect) !void {
+    const api = Win.api;
+    const caret = s.controls.text_caret orelse return error.MissingTextCaret;
+    if (!bounds.contains(.{ .x = caret.x, .y = caret.y })) return error.WrongTextOwner;
+    const hwnd = s.window.hwnd;
+    // Windows has only one native caret per GUI thread. Never change the
+    // user's focus to perform this check if the test is in the background.
+    if (api.GetFocus() != hwnd) return;
+    const x: i32 = @intFromFloat(@round(caret.x * s.scale));
+    const y: i32 = @intFromFloat(@round(caret.y * s.scale));
+    const bottom: i32 = @intFromFloat(@round(ui.bottom(caret) * s.scale));
+    var pos: api.POINT = undefined;
+    if (api.GetCaretPos(&pos) == 0 or pos.x != x or pos.y != y) return error.WrongNativeCaret;
+    const imc = api.ImmGetContext(hwnd) orelse return;
+    defer _ = api.ImmReleaseContext(hwnd, imc);
+    var composition: api.COMPOSITIONFORM = undefined;
+    var candidate: api.CANDIDATEFORM = undefined;
+    if (!s.window.ime.active and (api.ImmGetCompositionWindow(imc, &composition) == 0 or composition.dwStyle != api.CFS_POINT or
+        composition.ptCurrentPos.x != x or composition.ptCurrentPos.y != y)) return error.WrongCompositionPosition;
+    if (api.ImmGetCandidateWindow(imc, 0, &candidate) == 0 or candidate.dwStyle != api.CFS_EXCLUDE or
+        candidate.ptCurrentPos.x != x or candidate.ptCurrentPos.y != y or
+        candidate.rcArea.top != y or candidate.rcArea.bottom != bottom) return error.WrongCandidatePosition;
+    std.debug.print("Native IME at ({d}, {d}), line bottom {d} OK\n", .{ x, y, bottom });
+}
+
 pub fn drawnText(s: *const Surface, label: []const u8) bool {
     for (s.list.commands.items) |cmd| {
         if (cmd.paint == .text and std.mem.eql(u8, cmd.paint.text.value, label)) return true;

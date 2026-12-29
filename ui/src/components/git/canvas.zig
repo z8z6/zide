@@ -299,7 +299,7 @@ pub fn title(kind: Plan.Kind) []const u8 {
 }
 
 pub fn issueText(err: Plan.Error) []const u8 {
-    return issueCaption(err).text(@import("../../i18n.zig").language());
+    return issueCaption(err).get(@import("../../i18n.zig").language());
 }
 
 pub fn issueCaption(err: Plan.Error) @import("../../i18n.zig").Message {

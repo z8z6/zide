@@ -1,5 +1,6 @@
 //! Clang's bit offsets drive both the proportional strip and the field table.
 //! Gaps without a safe interpretation are shown separately from padding.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Scene = @import("scene.zig");
@@ -38,18 +39,18 @@ pub fn input(scene: Scene, event: Scene.Gesture) void {
     y.* = std.math.clamp(offset, -limit(scene, layout.rows.len), 0);
 }
 
-fn reason(c: ui.Canvas, err: anyerror) Str {
+fn reason(err: anyerror) Str {
     return switch (err) {
-        error.LayoutToolMissing, error.LayoutToolIncompatible => c.tr("未找到兼容的 Clang 布局工具"),
-        error.IncompleteRecord => c.tr("需要完整、已实例化的类型定义"),
-        error.RecordTooLarge => c.tr("类型成员过多"),
-        else => c.tr("无法确定布局，请检查编译参数和头文件路径"),
+        error.LayoutToolMissing, error.LayoutToolIncompatible => translate(.compatible_clang_layout_tools_were_not_found),
+        error.IncompleteRecord => translate(.a_complete_instantiated_type_definition_is_required),
+        error.RecordTooLarge => translate(.too_many_fields_in_this_type),
+        else => translate(.cannot_determine_layout_check_compiler_flags_and_include),
     };
 }
 
 pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     const types = &scene.cache.classes;
-    const ty = types.selected() orelse return .{ .title = c.tr("类布局") };
+    const ty = types.selected() orelse return .{ .title = translate(.class_layout) };
     const cache = &scene.cache.memory;
     try cache.update(scene, ty, c.time);
     scene.view.begin(region, std.hash.Wyhash.hash(scene.file, std.mem.asBytes(&ty.start)), 1);
@@ -57,12 +58,12 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
         .title = ty.display orelse ty.name,
         .previous = types.neighbor(false) != null,
         .next = types.neighbor(true) != null,
-        .step_tips = .{ .previous = c.tr("上一个类型"), .next = c.tr("下一个类型") },
+        .step_tips = .{ .previous = translate(.previous_type), .next = translate(.next_type) },
     };
     const result = cache.value();
     if (cache.failure) |err| {
         caption.warning = true;
-        caption.empty = reason(c, err);
+        caption.empty = reason(err);
         if (result) |layout| if (layout.diagnostic.len != 0) {
             const box = rect(region.x + 15, ui.cy(region) + 27, @max(0, region.width - 30), 22);
             try c.fittedTitle(box, layout.diagnostic, 12, .code, c.colors().gold);
@@ -71,7 +72,7 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
         return caption;
     }
     const layout = result orelse {
-        caption.empty = c.tr("正在分析内存布局…");
+        caption.empty = translate(.analyzing_memory_layout);
         return caption;
     };
     caption.detail = layout.target;
@@ -85,13 +86,13 @@ fn amount(c: ui.Canvas, bits: u64) !Str {
     return c.format("{d} B + {d} bit", .{ bits / 8, bits % 8 });
 }
 
-fn rowName(c: ui.Canvas, row: Layout.Row) Str {
+fn rowName(row: Layout.Row) Str {
     return switch (row.kind) {
-        .implicit => c.tr("隐式存储 / 未归类"),
-        .padding => c.tr("填充"),
-        .base => c.tr("基类"),
-        .virtual_base => c.tr("虚基类"),
-        .field, .bit_field => if (row.name.len == 0) c.tr("匿名字段") else row.name,
+        .implicit => translate(.implicit_unclassified),
+        .padding => translate(.padding),
+        .base => translate(.base_class),
+        .virtual_base => translate(.virtual_base),
+        .field, .bit_field => if (row.name.len == 0) translate(.unnamed_field) else row.name,
     };
 }
 
@@ -122,10 +123,10 @@ fn draw(scene: Scene, c: ui.Canvas, region: ui.Rect, layout: *const Layout) !voi
     const x = region.x + 12;
     const width = region.width - 24;
     const w = width / 3;
-    try badge(c, rect(x, region.y + 2, w, 28), c.tr("大小"), try amount(c, layout.size * 8));
-    try badge(c, rect(x + w, region.y + 2, w, 28), c.tr("对齐"), try amount(c, @as(u64, layout.alignment) * 8));
+    try badge(c, rect(x, region.y + 2, w, 28), translate(.size), try amount(c, layout.size * 8));
+    try badge(c, rect(x + w, region.y + 2, w, 28), translate(.align_label), try amount(c, @as(u64, layout.alignment) * 8));
     const unknown = layout.has_bases or layout.has_implicit or (layout.rows.len == 1 and layout.rows[0].kind == .implicit);
-    try badge(c, rect(x + 2 * w, region.y + 2, w, 28), c.tr("填充"), if (unknown) "—" else try amount(c, layout.padding));
+    try badge(c, rect(x + 2 * w, region.y + 2, w, 28), translate(.padding), if (unknown) "—" else try amount(c, layout.padding));
     const strip = rect(x, region.y + 34, width, 24);
     try c.fill(strip, colors.field, 3);
     const unit = width / ui.f(layout.size * 8);
@@ -142,7 +143,7 @@ fn draw(scene: Scene, c: ui.Canvas, region: ui.Rect, layout: *const Layout) !voi
         const end = @min(x + width, x + unit * ui.f(row.end()));
         const b = rect(start, strip.y, @max(0, end - start - 0.8), strip.height);
         if (b.width <= 0) continue;
-        const name = rowName(c, row);
+        const name = rowName(row);
         // Link the strip and the table by row, including distinct padding
         // ranges. Non-source rows can be panned but have no jump target.
         const hot = try c.hit(b, .{ .graph_node = i }, name);
@@ -163,12 +164,12 @@ fn draw(scene: Scene, c: ui.Canvas, region: ui.Rect, layout: *const Layout) !voi
     const align_w = @min(84, width * 0.19);
     const name_w = (width - offset_w - size_w - align_w) * (if (narrow) @as(f32, 1) else 0.53);
     const xs = [_]f32{ x, x + offset_w, x + offset_w + name_w, x + width - align_w - size_w, x + width - align_w, x + width };
-    const labels = [_]Str{ c.tr("偏移"), c.tr("字段"), c.tr("类型"), c.tr("大小"), c.tr("类型对齐") };
+    const labels = [_]Str{ translate(.offset), translate(.fields), translate(.types), translate(.size), translate(.type_align) };
     for (labels, 0..) |label, i| {
         if (narrow and i == 2) continue;
         const cell = rect(xs[i], table.y - 25, xs[i + 1] - xs[i] - 3, 23);
         try c.fittedTitle(cell, label, 11.5, .ui, colors.muted);
-        if (i == 4) _ = try c.hit(cell, .block, c.tr("字段类型的自然对齐，实际位置以偏移为准"));
+        if (i == 4) _ = try c.hit(cell, .block, translate(.natural_alignment_of_the_field_type_the_offset));
     }
     try c.hline(region.x, table.y - 1, region.width, colors.line);
     if (table.empty()) return;
@@ -188,12 +189,12 @@ fn draw(scene: Scene, c: ui.Canvas, region: ui.Rect, layout: *const Layout) !voi
         if (y >= ui.bottom(table)) break;
         if (y + row_height <= table.y) continue;
         const b = rect(region.x + 4, y + 1, region.width - 8, row_height - 2);
-        const name = rowName(c, row);
+        const name = rowName(row);
         const is_gap = row.kind == .padding or row.kind == .implicit;
         const size = try amount(c, row.bits);
         const offset = if (row.offset % 8 == 0) try c.format("+0x{X:0>2}", .{row.offset / 8}) else try c.format("+0x{X:0>2}:{d}", .{ row.offset / 8, row.offset % 8 });
         const align_value = if (row.alignment == 0) "—" else try c.format("{d} B", .{row.alignment});
-        const info = if (row.kind == .implicit) c.tr("可能包含虚表指针或基类存储，不计为已知填充") else if (row.kind == .base or row.kind == .virtual_base) c.tr("大小为独立基类大小，可能与其他成员重叠") else row.type_name;
+        const info = if (row.kind == .implicit) translate(.may_contain_abi_data_or_base_storage_excluded) else if (row.kind == .base or row.kind == .virtual_base) translate(.standalone_base_size_subobjects_can_overlap) else row.type_name;
         const tip = try c.format("{s}  {s}  ·  {s}  {s}", .{ name, info, offset, size });
         _ = try area.listItem(&highlight, b, .{ .graph_node = i }, tip);
         if (active == i) try area.fill(b, ui.alpha(colors.ink, 0.075), 4);

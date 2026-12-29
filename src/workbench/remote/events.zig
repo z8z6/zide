@@ -1,5 +1,6 @@
 //! Apply worker results on the UI thread. A late language reply must not
 //! mutate another file, and a write acknowledges only the submitted version.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const Remote = @import("../../workspace/remote.zig");
 const App = @import("../app.zig");
@@ -90,6 +91,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
             const selection = if (layer.browser.selected) |i| if (i < ws.entries().len) try app.allocator.dupe(u8, ws.entries()[i].path) else null else null;
             defer if (selection) |path| app.allocator.free(path);
             try ws.files.mount(app.allocator, root, ws.folders.context.sensitive, tree);
+            ws.tree_version +%= 1;
             layer.resetBrowsers();
             if (old) |path| if (ws.findEntry(path)) |id| {
                 if (ws.entries()[id].folder) layer.browser.enter(id);
@@ -97,7 +99,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
             if (selection) |path| layer.browser.selected = ws.findEntry(path);
             if (visible) {
                 if (app.overlay.mode == .search or app.overlay.mode == .quick) app.overlay.filter(ws);
-                const partial = if (tree.truncated) ui.i18n.text("（部分目录）") else "";
+                const partial = if (tree.truncated) translate(.partial) else "";
                 if (task.request.index == .connect) app.tell(false, "SSH 已连接   {s}   ·   {d} 项{s}", .{ remote.connection.profile.name, tree.items.len, partial });
                 if (task.request.index == .refresh) app.tell(false, "远程目录已刷新   {d} 项{s}", .{ tree.items.len, partial });
             }
@@ -136,6 +138,8 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
                     refresh = doc.untitled or !ws.folders.equal(file, doc.path);
                     const automatic = doc.autosave.remote_pending;
                     doc.commitSave(file, bytes, q.revision);
+                    if (ws.findEntry(file)) |i| ws.mutableEntries()[i].remote_size = bytes.len;
+                    ws.files.source_version +%= 1;
                     layer.preview_theme = null;
                     if (visible) app.last_title = null;
                     if (visible and !automatic) {
@@ -143,7 +147,14 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
                         app.cue(.confirm);
                     }
                 },
-                .delete, .rename, .mkdir => if (visible) app.tell(false, "远程文件操作完成", .{}),
+                .delete, .rename, .mkdir => {
+                    if (task.request == .delete) {
+                        const file = try paths.join(app.allocator, root, task.request.delete);
+                        defer app.allocator.free(file);
+                        @import("../../editor/bookmarks.zig").forget(ws, file);
+                    }
+                    if (visible) app.tell(false, "远程文件操作完成", .{});
+                },
                 else => unreachable,
             }
             if (refresh) try remote.submit(.{ .index = .refresh });

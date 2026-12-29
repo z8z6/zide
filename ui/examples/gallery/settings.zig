@@ -1,5 +1,6 @@
 //! Values here belong to the gallery. The component itself has no knowledge
 //! of the example's theme, other pages, save policy or action enum.
+const translate = @import("strings.zig").tr;
 const UI = @import("zide_ui");
 const types = @import("types.zig");
 const ui = UI.controls;
@@ -73,7 +74,7 @@ pub fn paint(self: *Demo, app: anytype, canvas: types.Canvas, bounds: ui.Rect) !
     const c = canvas.clipped(bounds);
     var b = bounds;
     const show_side = self.side and b.width > 245;
-    const live = try (Bar.Item{ .tip = c.tr("性能监控") }).forComponent(c, &app.tools.monitor);
+    const live = try (Bar.Item{ .tip = translate(.performance) }).forComponent(c, &app.tools.monitor);
     if (self.bottom and b.height > 160) {
         const footer = ui.rect(b.x, ui.bottom(b) - 32, b.width, 32);
         try c.toolbarSurface(footer, 5);
@@ -82,8 +83,8 @@ pub fn paint(self: *Demo, app: anytype, canvas: types.Canvas, bounds: ui.Rect) !
             try bar.put(c, .end, live, .{ .page = .performance });
             try shortcuts(&bar, c);
         } else {
-            try bar.put(c, .start, .{ .label = c.tr("设置面板") }, null);
-            try bar.put(c, .end, .{ .label = c.tr("性能监控已移至右侧") }, null);
+            try bar.put(c, .start, .{ .label = translate(.settings) }, null);
+            try bar.put(c, .end, .{ .label = translate(.performance_is_on_the_right) }, null);
         }
         b.height -= 38;
     }
@@ -100,8 +101,8 @@ pub fn paint(self: *Demo, app: anytype, canvas: types.Canvas, bounds: ui.Rect) !
     const area = c.clipped(self.panel.viewport);
     for (slots) |slot| switch (slot.id) {
         .theme => try area.segments(slot.control, &.{
-            .{ .action = .{ .theme = .dark }, .icon = .moon, .label = c.tr("深色") },
-            .{ .action = .{ .theme = .light }, .icon = .sun, .label = c.tr("浅色") },
+            .{ .action = .{ .theme = .dark }, .icon = .moon, .label = translate(.dark) },
+            .{ .action = .{ .theme = .light }, .icon = .sun, .label = translate(.light) },
         }, @intFromBool(c.list.theme == .light)),
         .render_style => try area.renderStylePicker(slot.control, types.Action.renderStyle),
         .language => try area.segments(slot.control, &.{
@@ -114,8 +115,8 @@ pub fn paint(self: *Demo, app: anytype, canvas: types.Canvas, bounds: ui.Rect) !
             .reset = .{ .shortcut = .reset },
         }),
         .variant => try area.segments(slot.control, &.{
-            .{ .action = .{ .variant = false }, .label = c.tr("常规") },
-            .{ .action = .{ .variant = true }, .label = c.tr("组合") },
+            .{ .action = .{ .variant = false }, .label = translate(.standard) },
+            .{ .action = .{ .variant = true }, .label = translate(.combined) },
         }, @intFromBool(app.charts.variant)),
         else => {
             const toggle = &self.switches[@backingInt(slot.id)];

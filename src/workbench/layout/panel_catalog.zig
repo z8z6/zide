@@ -1,4 +1,6 @@
 //! Persistent item IDs and presentation shared by tabs, status bars and settings.
+const messages = @import("../../strings.zig").catalog;
+const TextId = messages.TextId;
 const std = @import("std");
 const Command = @import("../commands/ids.zig").Command;
 const Icon = @import("zide_ui").controls.Icon;
@@ -66,8 +68,12 @@ pub const Item = enum(u16) {
         return if (it.document() == null) it.definition().icon else .file;
     }
 
+    pub fn labelId(it: Item) TextId {
+        return if (it.document() == null) it.definition().label else .document;
+    }
+
     pub fn label(it: Item) []const u8 {
-        return if (it.document() == null) it.definition().label else "文档";
+        return messages.tr(it.labelId());
     }
 };
 
@@ -77,10 +83,10 @@ pub const Definition = struct {
     command: Command,
     shortcut: []const u8 = "",
     toggle: ?struct { command: Command, shortcut: []const u8 } = null,
-    label: []const u8,
+    label: TextId,
     icon: Icon,
-    description: []const u8,
-    short_label: ?[]const u8 = null,
+    description: TextId,
+    short_label: ?TextId = null,
     tab_width: ?f32 = 90,
     default_place: Place = .none,
 };
@@ -89,172 +95,172 @@ pub const Definition = struct {
 pub const definitions = [tools.len]Definition{
     .{
         .item = .browser,
-        .label = "文件浏览器",
+        .label = .file_browser,
         .icon = .folder,
-        .short_label = "文件",
+        .short_label = .file,
         .tab_width = 132,
         .default_place = .bottom,
         .command = .explorer,
         .shortcut = "Ctrl + Shift + E",
         .toggle = .{ .command = .sidebar, .shortcut = "Ctrl + B" },
-        .description = "浏览工作区的文件和目录",
+        .description = .browse_workspace_files_and_folders,
     },
     .{
         .item = .terminal,
-        .label = "终端",
+        .label = .terminal,
         .icon = .terminal,
         .default_place = .bottom,
         .command = .terminal,
         .shortcut = "Ctrl + `",
-        .description = "切换本地与远程终端会话",
+        .description = .switch_between_local_and_remote_sessions,
     },
     .{
         .item = .output,
-        .label = "输出",
+        .label = .output,
         .icon = .log,
         .tab_width = 116,
         .default_place = .bottom,
         .command = .output,
         .toggle = .{ .command = .panel, .shortcut = "Ctrl + J" },
-        .description = "查看构建、测试和运行输出",
+        .description = .view_build_test_and_run_output,
     },
     .{
         .item = .search_panel,
-        .label = "搜索",
+        .label = .search,
         .icon = .search,
         .default_place = .right,
         .command = .search_panel,
-        .description = "保留全局搜索结果，连续查看文件、符号和操作",
+        .description = .keep_search_results_available_while_exploring_files_symbols,
     },
     .{
         .item = .git,
-        .label = "Git",
+        .label = .git,
         .icon = .branch,
         .default_place = .right,
         .command = .git,
         .shortcut = "Ctrl + Shift + G",
-        .description = "工作区变更、暂存、提交、历史记录和分支图",
+        .description = .workspace_changes_staging_commits_history_and_branch_graph,
     },
     .{
         .item = .targets,
-        .label = "目标",
+        .label = .targets,
         .icon = .crosshair,
         .default_place = .right,
         .command = .targets,
-        .description = "管理构建目标、程序和测试配置",
+        .description = .manage_build_targets_and_program_and_test_configurations,
     },
     .{
         .item = .debugger,
-        .label = "调试",
+        .label = .debug,
         .icon = .debug,
         .command = .debugger,
-        .description = "断点、调用栈、变量和调试控制台",
+        .description = .breakpoints_frames_variables_and_console,
     },
     .{
         .item = .disassembly,
-        .label = "反汇编",
+        .label = .disassembly,
         .icon = .instructions,
         .command = .disassembly,
-        .description = "指令地址、机器码和当前执行位置",
+        .description = .addresses_bytes_and_current_instruction,
     },
     .{
         .item = .problems,
-        .label = "问题",
+        .label = .problems,
         .icon = .error_circle,
         .default_place = .bottom,
         .command = .problems,
         .shortcut = "Ctrl + Shift + D",
-        .description = "定位项目中的问题",
+        .description = .find_problems_in_the_current_file,
     },
     .{
         .item = .graph,
-        .label = "可视化",
+        .label = .visualization,
         .icon = .visualization,
-        .short_label = "可视化",
+        .short_label = .visualization,
         .tab_width = 106,
         .default_place = .right,
         .command = .graph,
-        .description = "显示依赖图、类继承图、基本块控制流或 Markdown 预览",
+        .description = .show_dependencies_class_hierarchies_basic_block_flow_or,
     },
     .{
         .item = .details,
-        .label = "详情",
+        .label = .details,
         .icon = .file_details,
         .default_place = .right,
         .command = .details,
-        .description = "查看当前文档的属性",
+        .description = .show_document_properties,
     },
     .{
         .item = .outline,
-        .label = "大纲",
+        .label = .outline,
         .icon = .outline,
         .default_place = .right,
         .command = .outline,
         .shortcut = "Ctrl + Shift + O",
-        .description = "按符号跳转到定义",
+        .description = .go_to_a_symbol_definition,
     },
     .{
         .item = .bookmarks,
-        .label = "书签",
+        .label = .bookmarks,
         .icon = .bookmark,
         .default_place = .right,
         .command = .bookmarks,
         .shortcut = "Ctrl + Shift + M",
-        .description = "跳转到已标记的代码行",
+        .description = .jump_to_bookmarked_lines,
     },
     .{
         .item = .remote,
-        .label = "远程",
+        .label = .remote,
         .icon = .server,
         .tab_width = 106,
         .default_place = .right,
         .command = .remote_hub,
         .shortcut = "Ctrl + Alt + R",
-        .description = "管理 SSH 连接和代理",
+        .description = .manage_ssh_connections_and_proxies,
     },
     .{
         .item = .cache,
-        .label = "缓存",
+        .label = .cache,
         .icon = .database,
         .default_place = .right,
         .command = .cache,
-        .description = "查看缓存占用和数据路径",
+        .description = .view_storage_usage_and_data_location,
     },
     .{
         .item = .settings,
-        .label = "设置",
+        .label = .settings,
         .icon = .settings,
         .default_place = .right,
         .command = .settings,
         .shortcut = "Ctrl + ,",
-        .description = "打开工作台设置",
+        .description = .open_workbench_settings,
     },
     .{
         .item = .code_colors,
-        .label = "代码配色",
+        .label = .code_colors,
         .icon = .palette,
         .tab_width = null,
         .command = .code_colors,
-        .description = "配置语法高亮颜色",
+        .description = .customize_syntax_colors,
     },
     .{
         .item = .language_paths,
-        .label = "语言配置",
+        .label = .language_settings,
         .icon = .code,
         .tab_width = null,
         .command = .language_paths,
-        .description = "配置工具链、语言服务和库路径",
+        .description = .configure_toolchains_language_servers_and_library_paths,
     },
     .{
         .item = .performance,
-        .label = "性能监控",
+        .label = .performance,
         .icon = .pulse,
-        .short_label = "性能",
+        .short_label = .perf,
         .tab_width = 116,
         .default_place = .bottom,
         .command = .performance,
         .shortcut = "F10",
-        .description = "底部显示帧率和内存，侧栏仅显示图标",
+        .description = .fps_and_ram_below_icon_on_the_sides,
     },
 };
 
@@ -291,7 +297,7 @@ test "display order does not change serialized tool or document IDs" {
         try std.testing.expectEqual(it, def.item);
         try std.testing.expectEqual(it, Item.fromCommand(def.command).?);
         if (def.toggle) |toggle| try std.testing.expectEqual(it, Item.fromCommand(toggle.command).?);
-        try std.testing.expect(it.label().len > 0 and it.definition().description.len > 0);
+        try std.testing.expect(it.label().len > 0 and messages.tr(def.description).len > 0);
     }
     for (0..max_documents) |i| {
         const it = Item.doc(i);

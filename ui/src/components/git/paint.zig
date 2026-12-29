@@ -374,7 +374,7 @@ pub fn paint(self: *Panel, canvas: anytype, bounds: Rect, comptime map: anytype)
         }
     }
     if (self.notifier == null) if (self.merge_finished) |op| {
-        const message = Panel.mergeComplete(op).text(@import("../../i18n.zig").language());
+        const message = Panel.mergeComplete(op).get(@import("../../i18n.zig").language());
         const r = rect(body.x + 4, body.y, body.width - 8, 24);
         try c.icon(rect(r.x, r.y, 24, 24), .check_circle, 15, c.colors().success);
         try c.fittedTitle(rect(r.x + 26, r.y, r.width - 52, r.height), message, 12, .ui, c.colors().sub);

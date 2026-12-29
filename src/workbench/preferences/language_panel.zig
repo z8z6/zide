@@ -1,5 +1,6 @@
 //! Local analysis settings, shared by every layer. Only an explicit user
 //! selection may choose an executable. Never adopt one from project data.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const App = @import("../app.zig");
 const ui = @import("../interface.zig");
@@ -141,16 +142,16 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, settings: *const Settings, 
     const tabs: f32 = if (self.lang == null) 0 else if (w < ideal + 125) w else ideal;
     if (tabs > 0) {
         const choices = [_]ui.Canvas.Segment{
-            .{ .action = .{ .format_setting = .{ .page = .service } }, .label = if (c.font(.ui, 12.5).width(c.tr("语言服务")) + 20 > tabs / 3) c.tr("服务") else c.tr("语言服务") },
-            .{ .action = .{ .format_setting = .{ .page = .toolchain } }, .label = c.tr("工具链") },
-            .{ .action = .{ .format_setting = .{ .page = .format } }, .label = c.tr("格式化") },
+            .{ .action = .{ .format_setting = .{ .page = .service } }, .label = if (c.font(.ui, 12.5).width(translate(.language_services)) + 20 > tabs / 3) translate(.service) else translate(.language_services) },
+            .{ .action = .{ .format_setting = .{ .page = .toolchain } }, .label = translate(.toolchain) },
+            .{ .action = .{ .format_setting = .{ .page = .format } }, .label = translate(.formatting) },
         };
         const start: usize = if (service != null) 0 else 1;
         try c.segments(rect(x + w - tabs, body.y + 6, tabs, 27), choices[start..], @as(usize, @backingInt(self.page)) - start);
     }
     if (w > tabs) {
         const glyph = if (self.lang == null) ui.Icon.settings else Nav.icon(lang);
-        const label = if (self.lang == null) c.tr("全局") else Nav.title(c, lang);
+        const label = if (self.lang == null) translate(.global) else Nav.title(lang);
         try c.icon(rect(x, header.y + 6, 18, 27), glyph, 17, c.list.theme.iconColor(glyph));
         try c.label(rect(x + 24, header.y + 6, w - tabs - 28, 27), label, 16, p.ink);
         const start = @ceil(c.font(.ui, 16).width(label)) + 36;
@@ -174,10 +175,10 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, settings: *const Settings, 
         const top = try self.scroll.begin(c, .{ .pref_scroll = .paths }, view, 116 + 30 * ui.f(matches.len));
         const canvas = c.clipped(view);
         try canvas.icon(rect(x, top + 10, 18, 24), .play_outline, 14, c.list.theme.iconColor(.play_outline));
-        try canvas.label(rect(x + 25, top + 10, w - 25, 24), c.tr("自动启动"), 13.5, p.ink);
-        try canvas.label(rect(x, top + 35, w, 22), if (wide) c.tr("在工具链中选择本机工具") else server.label(), 12, p.muted);
+        try canvas.label(rect(x + 25, top + 10, w - 25, 24), translate(.automatic_startup), 13.5, p.ink);
+        try canvas.label(rect(x, top + 35, w, 22), if (wide) translate(.choose_local_tools_on_the_toolchain_tab) else server.label(), 12, p.muted);
         try canvas.hline(x, top + 64, w, p.line);
-        try canvas.label(rect(x, top + 72, w, 24), c.tr("匹配文件"), 13, p.sub);
+        try canvas.label(rect(x, top + 72, w, 24), translate(.file_patterns), 13, p.sub);
         const box = rect(x, top + 101, w, 30 * ui.f(matches.len));
         try canvas.border(box, p.line, 5, c.tone(0x19191b, 0xf4f5f8));
         for (matches, 0..) |pattern, i| {
@@ -199,7 +200,7 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, settings: *const Settings, 
         const btn_w = if (w > 245) @as(f32, 86) else 29;
         const btn = rect(x + w - btn_w, y + 7, btn_w, 26);
         const action = ui.Action{ .language_path = .{ .field = field } };
-        const verb = c.tr(if (field.multiple()) "添加" else if (paths.len > 0) "更改" else "选择");
+        const verb = translate(if (field.multiple()) .add else if (paths.len > 0) .change else .select);
         const icon: ui.Icon = if (field.multiple()) .plus else .folder_open;
         if (btn_w > 30) try canvas.textButton(btn, action, .{ .icon = icon, .label = verb }) else try canvas.tool(btn, action, icon, verb, false);
         const hint = try Tools.hint(c, field);
@@ -211,7 +212,7 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, settings: *const Settings, 
         if (paths.len == 0) {
             _ = try canvas.button(box, action, hint);
             try canvas.icon(rect(x + 8, top, 17, 34), if (field.file()) .file else .folder, 13, p.muted);
-            try canvas.label(rect(x + 32, top, w - 38, 34), c.tr(if (field.multiple()) "未添加额外路径" else "自动检测"), 12, p.muted);
+            try canvas.label(rect(x + 32, top, w - 38, 34), translate(if (field.multiple()) .no_extra_paths else .auto_detect), 12, p.muted);
         }
         var highlight = canvas.clipped(box).listHighlight(@src(), .{ .gap = 0, .radius = 4 });
         for (paths, 0..) |value, i| {
@@ -226,8 +227,8 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, settings: *const Settings, 
             const columns = @import("zide_ui").columns;
             const cells = ui.index(@max(0, text_box.width) / columns.cellWidth(12));
             if (cells != 0) try canvas.clipped(text_box).code(text_box, try columns.elidePath(c.scratch, value, cells), 12, p.sub);
-            if (tools > 28) try canvas.tool(rect(x + w - 56, row.y + 4, 25, 26), edit_action, .folder_open, c.tr("更改路径"), false);
-            try canvas.tool(rect(x + w - 28, row.y + 4, 25, 26), .{ .language_path = .{ .field = field, .index = i, .remove = true } }, .close, c.tr("移除路径"), false);
+            if (tools > 28) try canvas.tool(rect(x + w - 56, row.y + 4, 25, 26), edit_action, .folder_open, translate(.change_path), false);
+            try canvas.tool(rect(x + w - 28, row.y + 4, 25, 26), .{ .language_path = .{ .field = field, .index = i, .remove = true } }, .close, translate(.remove_path), false);
         }
         try highlight.paint();
         if (field != list[list.len - 1]) try canvas.hline(x, y + h - 2, w, p.line);

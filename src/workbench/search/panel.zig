@@ -1,5 +1,7 @@
 //! Persistent counterpart to Search Everywhere. A result outlives the
 //! palette, LSP reply, file index and tab order it came from.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const Toolbar = @import("../commands/toolbar.zig");
 const Win = @import("win");
@@ -301,7 +303,7 @@ fn label(c: ui.Canvas, ws: *const Workspace, commands: *const [Toolbar.commands.
             };
             return .{
                 .title = std.fs.path.basename(src.path),
-                .detail = std.fs.path.dirname(path) orelse if (src.untitled) c.tr("已打开") else ws.folders.name,
+                .detail = std.fs.path.dirname(path) orelse if (src.untitled) translate(.open) else ws.folders.name,
                 .icon = if (ws.findTab(src.path)) |i| Icons.document(theme, &ws.tabs.items[i]) else Icons.file(theme, src.path),
                 .tip = src.path,
             };
@@ -322,7 +324,7 @@ fn label(c: ui.Canvas, ws: *const Workspace, commands: *const [Toolbar.commands.
             const item = commands[Toolbar.commandIndex(cmd).?];
             return .{
                 .title = c.tr(item.name),
-                .detail = if (item.shortcut.len == 0) c.tr("操作") else item.shortcut,
+                .detail = if (item.shortcut.len == 0) translate(.actions) else item.shortcut,
                 .icon = .{ .kind = item.icon, .color = item.iconColor(theme) },
                 .tip = c.tr(item.name),
             };
@@ -342,9 +344,9 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, ws: *const Workspace, comma
     var state = try c.state(field, .{ .search_item = .field }, "");
     state.focused = active and self.focused;
     try self.box.paint(c, field, state);
-    if (!self.box.clearBounds(field).empty()) _ = try c.hit(self.box.clearBounds(field), .{ .search_item = .clear }, c.tr("清空搜索"));
+    if (!self.box.clearBounds(field).empty()) _ = try c.hit(self.box.clearBounds(field), .{ .search_item = .clear }, translate(.clear_search));
     if (info_width > 0) try @import("../panel_info.zig").button(c, rect(ui.right(header) - 56, header.y, 27, 28), .search, show_info, null);
-    try c.flatTool(rect(ui.right(header) - 27, header.y, 27, 28), .{ .search_item = .refresh }, .refresh, c.tr("刷新搜索结果"), false);
+    try c.flatTool(rect(ui.right(header) - 27, header.y, 27, 28), .{ .search_item = .refresh }, .refresh, translate(.refresh_search_results), false);
     const track = if (wide) rect(ui.right(field) + 8, header.y, scope_width, 28) else rect(header.x, ui.bottom(header) + 6, header.width, 26);
     if (b.height >= 96 or wide) try Search.scopes(c, track, self.scope, true);
     const top = if (b.height < 96) ui.bottom(header) + 4 else ui.bottom(track) + 6;
@@ -354,7 +356,7 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, ws: *const Workspace, comma
     if (footer > 0) {
         const footer_box = rect(header.x + 3, ui.bottom(view), header.width - 6, footer);
         try c.hline(header.x, footer_box.y, header.width, ui.alpha(colors.ink, 0.075));
-        const count = if (ws.files.indexing()) c.tr("正在索引…") else try c.formatText(messages.message("{d} 个结果"), .{self.results.len});
+        const count = if (ws.files.indexing()) translate(.indexing) else try c.formatText(messages.message(.found), .{self.results.len});
         try c.label(footer_box, count, 11.3, colors.sub);
         if (self.results.len != 0 and footer_box.width > 162) try c.text(footer_box, .{
             .value = try c.format("{d} / {d}", .{ self.selected + 1, self.results.len }),
@@ -378,7 +380,7 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, ws: *const Workspace, comma
     }
     const total = height * ui.f(self.results.len);
     const origin = try self.scroll.begin(area, .{ .search_item = .scroll }, view, total);
-    if (self.results.len == 0) return area.center(view, c.tr("没有匹配项"), 12.5, colors.sub);
+    if (self.results.len == 0) return area.center(view, sharedText(.no_matches), 12.5, colors.sub);
     const first = ui.index((view.y - origin) / height);
     const end = @min(self.results.len, first + ui.index(view.height / height) + 2);
     var hover = area.listHighlight(@src(), .{ .radius = 5, .gap = 1 });

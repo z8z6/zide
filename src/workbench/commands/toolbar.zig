@@ -17,7 +17,7 @@ fn panelItem(comptime it: Panels.Item, options: struct {
 }) Item {
     const def = it.definition();
     return .{
-        .name = options.name orelse def.label,
+        .name = options.name orelse @import("../../strings.zig").catalog.get(.zh, def.label),
         .group = options.group,
         .icon = def.icon,
         .cmd = if (options.toggle) def.toggle.?.command else def.command,
@@ -217,20 +217,32 @@ const status_options = [_]Item{
 const tool_options = dock_items ++ status_options;
 const floating_options = floating_items ++ status_options;
 const copy_tab = [_]Item{.{ .cmd = .copy_path, .icon = .copy, .name = "复制路径" }};
-const document_items = copy_tab ++ dock_items;
-const floating_document_items = copy_tab ++ floating_items;
 
-pub const DockKind = enum { tool, document, draft };
-pub fn dockMenu(menu: *Menu, floating: bool, kind: DockKind) void {
+pub const DockKind = enum { tool, document, draft, start_page };
+
+fn documentItems(comptime pinned: bool, kind: DockKind, floating: bool) []const Item {
+    const actions = [_]Item{
+        .{ .cmd = .pin_tab, .icon = .pin, .name = if (pinned) "取消固定标签页" else "固定当前标签页" },
+        .{ .cmd = .close_unpinned, .icon = .close, .name = "关闭所有非固定标签页" },
+    };
+    if (kind == .draft) return if (floating) &(actions ++ floating_items) else &(actions ++ dock_items);
+    return if (floating) &(copy_tab ++ actions ++ floating_items) else &(copy_tab ++ actions ++ dock_items);
+}
+
+pub fn dockMenu(menu: *Menu, floating: bool, kind: DockKind, pinned: bool) void {
     const items: []const Item = switch (kind) {
         .tool => if (floating) &floating_options else &tool_options,
-        .document => if (floating) &floating_document_items else &document_items,
-        .draft => if (floating) &floating_items else &dock_items,
+        .document, .draft => if (pinned) documentItems(true, kind, floating) else documentItems(false, kind, floating),
+        .start_page => if (floating) &floating_items else &dock_items,
     };
     menu.open(items, .{ .width = 265 });
 }
-pub fn browserMenu(menu: *Menu) void {
-    menu.open(&.{.{ .cmd = .copy_browser_path, .icon = .copy, .name = "复制路径" }}, .{ .width = 168 });
+const browser_items = [_]Item{
+    .{ .cmd = .copy_browser_path, .icon = .copy, .name = "复制路径" },
+    .{ .cmd = .delete_browser_file, .icon = .trash, .name = "删除文件…", .separator = true },
+};
+pub fn browserMenu(menu: *Menu, file: bool) void {
+    menu.open(if (file) &browser_items else browser_items[0..1], .{ .width = 168 });
 }
 pub fn statusMenu(menu: *Menu) void {
     menu.open(&pin_items, .{ .width = 265 });

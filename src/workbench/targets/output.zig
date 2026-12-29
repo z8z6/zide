@@ -1,5 +1,6 @@
 //! Each workspace has a single output panel with three independent jobs.
 //! A new invocation replaces only its own channel, even if another is live.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Info = @import("../panel_info.zig");
@@ -81,27 +82,27 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, ws: *const @import(".
     const width = @min(192, @max(0, b.width - trailing - 13));
     const tabs = rect(b.x + 6, b.y + 3, width, h - 6);
     if (width >= 72) try c.segments(tabs, &.{
-        .{ .action = .{ .output_tab = .build }, .label = if (width >= 130) c.tr("构建") else "", .icon = .hammer, .tip = c.tr("构建输出") },
-        .{ .action = .{ .output_tab = .tests }, .label = if (width >= 130) c.tr("测试") else "", .icon = .flask, .tip = c.tr("测试输出") },
-        .{ .action = .{ .output_tab = .run }, .label = if (width >= 130) c.tr("运行") else "", .icon = .play_outline, .tip = c.tr("运行输出") },
+        .{ .action = .{ .output_tab = .build }, .label = if (width >= 130) translate(.build) else "", .icon = .hammer, .tip = translate(.build_output) },
+        .{ .action = .{ .output_tab = .tests }, .label = if (width >= 130) translate(.tests) else "", .icon = .flask, .tip = translate(.test_output) },
+        .{ .action = .{ .output_tab = .run }, .label = if (width >= 130) translate(.run) else "", .icon = .play_outline, .tip = translate(.run_output) },
     }, @backingInt(self.tab));
     const area = Info.split(rect(b.x, b.y + h, b.width, b.height - h), has_info and show_info);
-    if (has_info) try Info.button(c, rect(right(b) - trailing + 2, b.y + 3, 24, 23), .output, show_info, if (job.success == false and !job.cancelled) c.tr("任务失败") else null);
+    if (has_info) try Info.button(c, rect(right(b) - trailing + 2, b.y + 3, 24, 23), .output, show_info, if (job.success == false and !job.cancelled) translate(.task_failed) else null);
     if (area.info) |r| {
-        const state = if (running) c.tr("正在执行…") else if (job.cancelled) c.tr("已停止") else if (job.success) |ok| if (ok) c.tr("任务完成") else c.tr("任务失败") else "";
+        const state = if (running) translate(.executing) else if (job.cancelled) translate(.stopped) else if (job.success) |ok| if (ok) translate(.task_completed) else translate(.task_failed) else "";
         try Info.line(c, r, state, job.title);
     }
-    if (running) try c.flatTool(rect(right(b) - controls + 2, b.y + 3, 24, 23), .cmd(.stop_task), .stop, c.tr("停止当前任务"), false);
-    if (count != 0) try c.flatTool(rect(right(b) - 60, b.y + 3, 24, 23), .copy_output, .copy, c.tr("复制全部输出"), false);
-    try c.flatTool(rect(right(b) - 32, b.y + 3, 24, 23), .cmd(.clear_output), .clear_list, c.tr("清空输出"), false);
+    if (running) try c.flatTool(rect(right(b) - controls + 2, b.y + 3, 24, 23), .cmd(.stop_task), .stop, translate(.stop_this_task), false);
+    if (count != 0) try c.flatTool(rect(right(b) - 60, b.y + 3, 24, 23), .copy_output, .copy, translate(.copy_all_output), false);
+    try c.flatTool(rect(right(b) - 32, b.y + 3, 24, 23), .cmd(.clear_output), .clear_list, translate(.clear_output), false);
     if (running and !c.controls.reduce_motion) try c.material(rect(b.x, b.y + h - 2, b.width, 8), colors.accent, 0, .filament, 2);
 
     if (count == 0) {
         try c.icon(rect(b.x + 16, area.body.y + 13, 20, 24), .log, 15, c.list.theme.iconColor(.log));
-        return c.label(rect(b.x + 45, area.body.y + 13, b.width - 61, 24), if (running) c.tr("等待任务输出…") else switch (self.tab) {
-            .build => c.tr("暂无构建输出"),
-            .tests => c.tr("尚未执行测试"),
-            .run => c.tr("尚未运行目标"),
+        return c.label(rect(b.x + 45, area.body.y + 13, b.width - 61, 24), if (running) translate(.waiting_for_output) else switch (self.tab) {
+            .build => translate(.no_build_output),
+            .tests => translate(.no_tests_have_run_yet),
+            .run => translate(.no_target_has_run_yet),
         }, 12.7, colors.sub);
     }
 
@@ -133,7 +134,7 @@ pub fn paint(self: *Output, canvas: ui.Canvas, b: ui.Rect, ws: *const @import(".
         const failed = std.ascii.findIgnoreCase(row, "error:") != null or (i + 1 == count and job.success == false and !job.cancelled);
         const source = job.diagnostics.at(ws, i);
         if (source != null) {
-            _ = try content.listItem(&highlight, rect(b.x + 8, y, b.width - 20, row_height), .{ .jump_output = i }, c.tr("跳转到问题位置"));
+            _ = try content.listItem(&highlight, rect(b.x + 8, y, b.width - 20, row_height), .{ .jump_output = i }, translate(.go_to_the_problem));
         }
         const tint = if (source) |issue| switch (issue.severity) {
             .err => colors.red,

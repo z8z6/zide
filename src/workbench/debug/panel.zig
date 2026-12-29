@@ -1,5 +1,6 @@
 //! View and commands for each layer's LLDB session. Source and assembly use
 //! the selected frame; moving the text caret never changes the stopped PC.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const App = @import("../app.zig");
@@ -371,7 +372,7 @@ fn status(c: Canvas, b: Rect, session: *Session) !void {
         .paused, .pausing => colors.gold,
         else => colors.muted,
     };
-    const label = if (session.exit_code) |n| try c.format("{s}  {d}", .{ c.tr("退出码"), n }) else c.tr(session.state.label());
+    const label = if (session.exit_code) |n| try c.format("{s}  {d}", .{ translate(.exit_code), n }) else c.tr(session.state.label());
     try c.fill(rect(b.x + 5, ui.cy(b) - 3, 6, 6), tone, 3);
     try c.fittedTitle(rect(b.x + 17, b.y, b.width - 18, b.height), label, 11.8, .ui, tone);
 }
@@ -386,14 +387,14 @@ fn toolbar(c: Canvas, b: Rect, session: *Session, remote: bool, current: m.Str) 
     const reserved = buttons * stride + 12;
     const target_w = std.math.clamp(b.width - reserved - @as(f32, if (b.width > 490) 104 else 0), 24, 224);
     const target = rect(b.x + 5, b.y + 3, target_w, 26);
-    const name = if (live) path.basename(session.target) else if (current.len > 0) current else c.tr("选择目标");
+    const name = if (live) path.basename(session.target) else if (current.len > 0) current else translate(.select_target);
     if (live or remote) {
         try c.icon(rect(target.x, target.y, 23, target.height), .debug, 16, c.list.theme.iconColor(.debug));
         try c.fittedTitle(rect(target.x + 24, target.y, target.width - 25, target.height), name, 12, .ui, colors.ink);
         _ = try c.hit(target, .block, session.target);
     } else if (target.width >= 95) {
         try c.textButton(target, .cmd(.pick_target), .{ .icon = .crosshair, .label = name });
-    } else try c.flatTool(target, .cmd(.pick_target), .crosshair, c.tr("选择目标"), false);
+    } else try c.flatTool(target, .cmd(.pick_target), .crosshair, translate(.select_target), false);
     var x = right(target) + 7;
     const execution = c.list.theme.iconColor(.debug);
     const actions = [_]struct { cmd: ui.Command, icon: ui.Icon, title: []const u8, enabled: bool, color: ui.Color }{
@@ -452,13 +453,13 @@ fn stack(self: *Panel, canvas: Canvas, b: Rect, session: *Session) !void {
     const colors = c.colors();
     const head = rect(b.x + 4, b.y + 2, b.width - 8, 24);
     const pick = ui.Action{ .debug_item = .threads };
-    var selected_thread: []const u8 = c.tr("调用栈");
+    var selected_thread: []const u8 = translate(.call_stack);
     for (session.threads) |thread| if (thread.id == session.thread_id) {
-        selected_thread = try c.format("{s}  ·  {s}", .{ c.tr("线程"), thread.name });
+        selected_thread = try c.format("{s}  ·  {s}", .{ translate(.threads), thread.name });
         break;
     };
     if (session.threads.len > 0) {
-        const hover = try c.hit(head, pick, c.tr("选择线程"));
+        const hover = try c.hit(head, pick, translate(.select_thread));
         if (self.picking_thread or hover > 0) try c.rowSelection(head, 4);
         try c.icon(rect(right(head) - 20, head.y, 18, head.height), if (self.picking_thread) .up else .down, 12, colors.sub);
     }
@@ -468,7 +469,7 @@ fn stack(self: *Panel, canvas: Canvas, b: Rect, session: *Session) !void {
     const area = c.clipped(body);
     const count = if (self.picking_thread) session.threads.len else session.frames.len;
     const last = visible(&self.stack_first, body, count);
-    if (count == 0) return empty(area, body, .call_stack, c.tr("暂无调用栈"));
+    if (count == 0) return empty(area, body, .call_stack, translate(.no_call_stack));
     var hl = area.listHighlight(@src(), .{ .radius = 4 });
     for (self.stack_first..last) |i| {
         const r = lineRect(body, i - self.stack_first);
@@ -507,8 +508,8 @@ fn variables(self: *Panel, c: Canvas, b: Rect, session: *Session) !void {
     var tree: std.ArrayList(VariableRow) = .empty;
     try VariableRow.collect(c.scratch, &tree, session.scopes, 0, registers);
     if (tree.items.len == 0) {
-        if (session.state != .paused) return empty(c, b, .debug, if (session.state == .running) c.tr("程序正在运行") else c.tr("未启动"));
-        return empty(c, b, if (registers) .registers else .variable, if (registers) c.tr("当前栈帧没有寄存器") else c.tr("当前栈帧没有变量"));
+        if (session.state != .paused) return empty(c, b, .debug, if (session.state == .running) translate(.the_program_is_running) else translate(.not_started));
+        return empty(c, b, if (registers) .registers else .variable, if (registers) translate(.no_registers_for_this_frame) else translate(.no_variables_for_this_frame));
     }
     const last = visible(&self.list_first, b, tree.items.len);
     var hl = c.listHighlight(@src(), .{ .radius = 4 });
@@ -546,7 +547,7 @@ fn contents(self: *Panel, c: Canvas, b: Rect, session: *Session) !void {
                 self.console_revision = log.revision;
                 self.list_first = log.len;
             }
-            if (log.len == 0) return empty(c, b, .terminal, c.tr("暂无调试输出"));
+            if (log.len == 0) return empty(c, b, .terminal, translate(.no_debug_output));
             const end = visible(&self.list_first, b, log.len);
             for (self.list_first..end) |i| {
                 const line = log.at(i);
@@ -558,7 +559,7 @@ fn contents(self: *Panel, c: Canvas, b: Rect, session: *Session) !void {
         },
         .breakpoints => {
             const list = session.breakpoints.items;
-            if (list.len == 0) return empty(c, b, .dot, c.tr("暂无断点"));
+            if (list.len == 0) return empty(c, b, .dot, translate(.no_breakpoints));
             const end = visible(&self.list_first, b, list.len);
             var hl = c.listHighlight(@src(), .{ .radius = 4 });
             for (self.list_first..end) |i| {
@@ -572,7 +573,7 @@ fn contents(self: *Panel, c: Canvas, b: Rect, session: *Session) !void {
                 else
                     try c.format("{s}:{d}  →  {d}", .{ path.basename(bp.source.file), bp.source.line, bp.resolved() });
                 try c.fittedTitle(rect(r.x + 23, r.y, r.width - 54, r.height), label, 12.2, .code, colors.ink);
-                try c.flatTool(rect(right(r) - 22, r.y, 22, r.height), .{ .debug_item = .{ .remove = i } }, .close, c.tr("删除断点"), false);
+                try c.flatTool(rect(right(r) - 22, r.y, 22, r.height), .{ .debug_item = .{ .remove = i } }, .close, translate(.remove_breakpoint), false);
             }
             try hl.paint();
             try thumb(c, b, self.list_first, list.len);
@@ -588,7 +589,7 @@ pub fn paint(self: *Panel, c: Canvas, b: Rect, layer: *Layer) !void {
     try toolbar(c, top, session, remote, if (layer.builds.book()) |book| book.settings.active.display() else "");
     const body = rect(b.x, bottom(top) + 1, b.width, b.height - top.height - 1);
     if (body.empty()) return;
-    if (remote) return empty(c, body, .server, c.tr("LLDB 调试仅支持本地工作区"));
+    if (remote) return empty(c, body, .server, translate(.lldb_debugging_is_available_in_local_workspaces));
     const split = body.width >= 500;
     const left: f32 = if (split) std.math.clamp(@floor(body.width * 0.34), 204, 404) else 0;
     self.stack_bounds = .{};
@@ -615,7 +616,7 @@ pub fn paint(self: *Panel, c: Canvas, b: Rect, layer: *Layer) !void {
         x += w;
     }
     if (self.page == .console and right(tabs) - x >= 26)
-        try c.flatTool(rect(right(tabs) - 25, tabs.y, 25, 25), .{ .debug_item = .clear }, .clear_list, c.tr("清空输出"), false);
+        try c.flatTool(rect(right(tabs) - 25, tabs.y, 25, 25), .{ .debug_item = .clear }, .clear_list, translate(.clear_output), false);
     const list = rect(tabs.x, bottom(tabs) + 3, tabs.width, bottom(body) - bottom(tabs) - 3);
     if (list.empty()) return;
     try self.contents(c.clipped(list), list, session);
@@ -689,24 +690,24 @@ pub fn assembly(self: *Panel, c: Canvas, b: Rect, layer: *Layer, app: *App) !voi
     const frame = session.frame();
     const controls_w: f32 = if (b.width < 250) 85 else 116;
     const x = right(b) - controls_w;
-    const missing = if (self.no_source) c.tr("无源码") else null;
+    const missing = if (self.no_source) translate(.no_source) else null;
     if (x - b.x >= 29) try Info.button(c, rect(b.x + 4, b.y + 3, 24, 26), .disassembly, show_info, missing);
     if (doc.binary != null and x - b.x >= 56)
-        try c.flatTool(rect(b.x + 31, b.y + 3, 24, 26), .{ .debug_item = .toggle_source }, .binary_file, c.tr("查看文件指令"), false);
+        try c.flatTool(rect(b.x + 31, b.y + 3, 24, 26), .{ .debug_item = .toggle_source }, .binary_file, translate(.show_file_instructions), false);
     const enabled = frame != null and session.can_step_instruction;
     try button(c, rect(x, b.y + 3, 25, 26), .debug_over_instruction, .step_over, "逐指令跳过", enabled, colors.sub);
     try button(c, rect(x + 28, b.y + 3, 25, 26), .debug_into_instruction, .step_into, "逐指令进入", enabled, colors.sub);
-    try c.flatToolGroup(rect(x + 56, b.y + 3, 25, 26), .{ .debug_item = .center }, .crosshair, c.tr("定位当前指令"), false, .search);
-    if (controls_w > 90) try c.flatTool(rect(x + 84, b.y + 3, 26, 26), .{ .debug_item = .bytes }, .machine_code, c.tr("显示机器码"), self.show_bytes);
+    try c.flatToolGroup(rect(x + 56, b.y + 3, 25, 26), .{ .debug_item = .center }, .crosshair, translate(.show_execution_point), false, .search);
+    if (controls_w > 90) try c.flatTool(rect(x + 84, b.y + 3, 26, 26), .{ .debug_item = .bytes }, .machine_code, translate(.show_machine_code), self.show_bytes);
     const area = Info.split(rect(b.x, bottom(header) + 1, b.width, b.height - bar_h - 1), show_info);
     if (area.info) |r| try Info.line(c, r, if (frame) |value| value.name else "LLDB", missing orelse "");
     const body = area.body;
     if (body.empty()) return;
     const data = session.disassembly;
     if (data.current == null) {
-        const selected = frame orelse return empty(c, body, .instructions, c.tr("暂无指令"));
-        const pc = selected.pc orelse return empty(c, body, .instructions, c.tr("当前栈帧没有可用的指令地址"));
-        const message = if (!session.can_disassemble or session.instruction_unavailable) c.tr("无法读取当前指令") else c.tr("正在读取指令…");
+        const selected = frame orelse return empty(c, body, .instructions, translate(.no_instructions));
+        const pc = selected.pc orelse return empty(c, body, .instructions, translate(.instruction_address_unavailable));
+        const message = if (!session.can_disassemble or session.instruction_unavailable) translate(.instruction_unavailable) else translate(.reading_instructions);
         const label = try c.format("0x{x}  ·  {s}", .{ pc, message });
         return empty(c, body, .instructions, label);
     }
@@ -722,12 +723,12 @@ fn fileAssembly(self: *Panel, c: Canvas, b: Rect, doc: *Doc, app: *App, live: bo
     try c.toolbarSurface(header, 4);
     var right_edge = right(header) - 4;
     const buttons = [_]struct { action: ui.Action, icon: ui.Icon, tip: []const u8, enabled: bool = true, active: bool = false }{
-        .{ .action = .cmd(.graph), .icon = .section_layout, .tip = c.tr("返回文件结构") },
-        .{ .action = .{ .debug_item = .toggle_source }, .icon = .debug, .tip = c.tr("查看调试指令"), .enabled = live },
-        .{ .action = .{ .debug_item = .bytes }, .icon = .machine_code, .tip = c.tr("显示机器码"), .active = self.show_bytes },
-        .{ .action = .{ .debug_item = .center }, .icon = .crosshair, .tip = c.tr("定位当前指令") },
-        .{ .action = .{ .debug_item = .{ .file_page = true } }, .icon = .right, .tip = c.tr("下一页指令") },
-        .{ .action = .{ .debug_item = .{ .file_page = false } }, .icon = .left, .tip = c.tr("上一页指令") },
+        .{ .action = .cmd(.graph), .icon = .section_layout, .tip = translate(.back_to_binary_structure) },
+        .{ .action = .{ .debug_item = .toggle_source }, .icon = .debug, .tip = translate(.show_debugger_instructions), .enabled = live },
+        .{ .action = .{ .debug_item = .bytes }, .icon = .machine_code, .tip = translate(.show_machine_code), .active = self.show_bytes },
+        .{ .action = .{ .debug_item = .center }, .icon = .crosshair, .tip = translate(.show_execution_point) },
+        .{ .action = .{ .debug_item = .{ .file_page = true } }, .icon = .right, .tip = translate(.next_instruction_page) },
+        .{ .action = .{ .debug_item = .{ .file_page = false } }, .icon = .left, .tip = translate(.previous_instruction_page) },
     };
     for (buttons) |btn| {
         if (!btn.enabled or right_edge - b.x < 55) continue;
@@ -743,16 +744,16 @@ fn fileAssembly(self: *Panel, c: Canvas, b: Rect, doc: *Doc, app: *App, live: bo
     const area = Info.split(rect(b.x, bottom(header) + 1, b.width, b.height - bar_h - 1), show_info);
     if (area.info) |r| {
         const name = if (bin.info.codeAt(bin.cursor)) |range| range.name else bin.info.format.label();
-        const label = try c.format("{s}  ·  {s}  ·  {s}  +0x{X}", .{ name, bin.info.architecture(), c.tr("文件"), bin.cursor });
+        const label = try c.format("{s}  ·  {s}  ·  {s}  +0x{X}", .{ name, bin.info.architecture(), translate(.file), bin.cursor });
         try Info.line(c, r, doc.name(), label);
     }
     const body = area.body;
     if (body.empty()) return;
     if (view.error_state) |err| {
-        const hint = if (err == error.UnsupportedArchitecture) c.tr("当前架构暂不支持反汇编") else c.tr("未找到可用的 LLVM 反汇编库");
+        const hint = if (err == error.UnsupportedArchitecture) translate(.disassembly_unavailable_for_this_architecture) else translate(.llvm_disassembler_not_installed_or_incompatible);
         return empty(c, body, .instructions, hint);
     }
-    if (view.result.current == null) return empty(c, body, .instructions, c.tr("当前区域没有指令"));
+    if (view.result.current == null) return empty(c, body, .instructions, translate(.no_instructions_in_this_range));
     return self.instructionRows(c, b, body, view.result, &app.code_colors, true);
 }
 
@@ -773,9 +774,9 @@ fn instructionRows(self: *Panel, c: Canvas, b: Rect, body: Rect, data: model.Dis
         @min(175, b.width * 0.255);
     const code_x = if (stacked) addr_x else addr_x + addr_w + bytes_w;
     if (!stacked) {
-        try area.label(rect(addr_x, captions.y, addr_w, captions.height), c.tr("地址"), 11, colors.muted);
-        if (bytes_w > 0) try area.label(rect(addr_x + addr_w, captions.y, bytes_w, captions.height), c.tr("机器码"), 11, colors.muted);
-        try area.label(rect(code_x, captions.y, right(captions) - code_x, captions.height), c.tr("指令"), 11, colors.muted);
+        try area.label(rect(addr_x, captions.y, addr_w, captions.height), translate(.address), 11, colors.muted);
+        if (bytes_w > 0) try area.label(rect(addr_x + addr_w, captions.y, bytes_w, captions.height), translate(.machine_code), 11, colors.muted);
+        try area.label(rect(code_x, captions.y, right(captions) - code_x, captions.height), translate(.instruction), 11, colors.muted);
     }
     const list = rect(b.x, bottom(captions), body.width, body.height - captions.height);
     if (list.empty()) return;

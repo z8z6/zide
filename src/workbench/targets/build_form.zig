@@ -1,5 +1,7 @@
 //! In-panel editor for workspace-local entries. Paths can point outside the
 //! workspace and never mutate the file browser's own root list.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const UI = @import("zide_ui");
 const m = @import("../../build/model.zig");
@@ -206,29 +208,29 @@ pub fn paint(self: *Form, panel: *Panel, c: ui.Canvas, b: ui.Rect, layer: *Layer
     const top = b.y + 12;
     const title = switch (self.kind) {
         .none => return,
-        .custom => if (self.edit != null) c.tr("编辑自定义命令") else c.tr("新建自定义命令"),
-        .arguments => c.tr("配置参数"),
-        .roots => c.tr("附加目录"),
+        .custom => if (self.edit != null) translate(.edit_custom_command) else translate(.new_command),
+        .arguments => translate(.configure_arguments),
+        .roots => translate(.attached_directories),
     };
     try c.strong(rect(x, top, w - 32, 26), title, 15, colors.ink);
-    try c.flatTool(rect(x + w - 26, top, 26, 24), panel.action(.cancel), .close, c.tr("关闭"), false);
+    try c.flatTool(rect(x + w - 26, top, 26, 24), panel.action(.cancel), .close, sharedText(.close), false);
     const hint = switch (self.kind) {
-        .roots => c.tr("移除关联不会删除文件，也不会更改工作区。"),
-        .arguments => if (layer.builds.current().?.kind == .cmake) c.tr("参数用于 CMake 配置，保存后请重新配置。") else c.tr("附加到项目的目标发现和执行命令。"),
-        else => c.tr("每行填写可执行文件和参数，含空格的路径请用双引号。"),
+        .roots => translate(.detaching_keeps_files_and_workspace_folders_intact),
+        .arguments => if (layer.builds.current().?.kind == .cmake) translate(.these_arguments_apply_to_cmake_configuration_reconfigure_after) else translate(.these_arguments_apply_to_task_discovery_and_execution),
+        else => translate(.enter_an_executable_and_arguments_double_quote_paths),
     };
     try c.fittedTitle(rect(x, top + 29, w, 20), hint, 11.6, .ui, colors.sub);
     const view = rect(x, top + 58, w, @max(0, ui.bottom(b) - top - 113));
     const area = c.clipped(view);
     if (self.kind == .roots) {
         const y = try self.scroll.begin(area, panel.action(.form_scroll), view, ui.f(book.settings.paths.len) * 32);
-        if (book.settings.paths.len == 0) try area.center(view, c.tr("还没有附加目录"), 12, colors.muted);
+        if (book.settings.paths.len == 0) try area.center(view, translate(.no_attached_directories), 12, colors.muted);
         for (book.settings.paths, 0..) |p, i| {
             const row = rect(x, y + ui.f(i) * 32, w - 12, 28);
             if (row.y > ui.bottom(view)) break;
             if (ui.bottom(row) < view.y) continue;
             try area.fittedTitle(rect(x, row.y, row.width - 34, 28), p, 12, .code, colors.sub);
-            try area.flatTool(rect(ui.right(row) - 28, row.y, 28, 26), panel.action(.{ .detach = i }), .close, c.tr("移除关联"), false);
+            try area.flatTool(rect(ui.right(row) - 28, row.y, 28, 26), panel.action(.{ .detach = i }), .close, translate(.detach_directory), false);
         }
         try c.textButton(rect(x, ui.bottom(b) - 41, @min(134, w), 27), panel.action(.attach), .{ .label = "添加构建入口", .icon = .plus });
         return;
@@ -245,12 +247,12 @@ pub fn paint(self: *Form, panel: *Panel, c: ui.Canvas, b: ui.Rect, layer: *Layer
         const box = rect(x, line + 21, @max(0, w - (if (i == 1) @as(f32, 46) else 12)), 29);
         if (c.interactive) self.bounds[i] = box;
         if (line > ui.bottom(view) or line + 55 < view.y) continue;
-        const title_text = if (self.kind != .arguments) c.tr(labels[i]) else if (i == 1) c.tr("构建目录") else c.tr("附加参数");
+        const title_text = if (self.kind != .arguments) c.tr(labels[i]) else if (i == 1) translate(.build_directory) else translate(.extra_arguments);
         try area.label(rect(x + 2, line, w, 18), title_text, 12, colors.sub);
         var state = try area.state(box, panel.action(.{ .field = i }), "");
         state.focused = panel.focused and active and self.current == i;
         try self.fields[i].paint(area, box, state);
-        if (i == 1) try area.flatTool(rect(ui.right(box) + 3, box.y, 30, 28), panel.action(.browse), .folder_open, c.tr(if (self.kind == .arguments) "选择构建目录" else "选择工作目录"), false);
+        if (i == 1) try area.flatTool(rect(ui.right(box) + 3, box.y, 30, 28), panel.action(.browse), .folder_open, translate(if (self.kind == .arguments) .choose_build_directory else .choose_working_directory), false);
     }
     const button = @min(96, w * 0.45);
     const bottom = ui.bottom(b) - 41;

@@ -1,3 +1,4 @@
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Doc = @import("../../editor/document.zig");
@@ -5,6 +6,7 @@ const Inlay = @import("../../lsp/inlay.zig");
 const Options = @import("../../editor/options.zig");
 const Wrapping = @import("../../editor/wrapping.zig");
 const Scheme = @import("../../editor/colors.zig");
+const Preedit = @import("preedit.zig");
 const Runs = @import("../../editor/syntax_runs.zig");
 const syntax = @import("../../editor/syntax.zig");
 const columns = @import("zide_ui").columns;
@@ -79,9 +81,9 @@ fn foldHint(c: Canvas, doc: *const Doc, idx: *const syntax.Index, first: usize, 
         if (row > last) break;
         if (row > first) marks += 1;
     }
-    if (count == 0 and marks == 0) return .{ .tip = try c.formatText(messages.message("展开隐藏的 {d} 行"), .{hidden}) };
+    if (count == 0 and marks == 0) return .{ .tip = try c.formatText(messages.message(.show_hidden_lines), .{hidden}) };
     return .{
-        .tip = try c.formatText(messages.message("展开隐藏的 {d} 行 · 问题 {d} · 书签 {d}"), .{ hidden, count, marks }),
+        .tip = try c.formatText(messages.message(.show_hidden_lines_problems_bookmarks), .{ hidden, count, marks }),
         .mark = if (count == 0) colors.gold else switch (severity) {
             .err => colors.red,
             .warning => colors.gold,
@@ -237,6 +239,13 @@ pub fn foldColumn(self: *const View) Rect {
 pub fn popupOrigin(self: *const View, doc: *const Doc) ui.Point {
     const loc = doc.displayLocation();
     return .{ .x = self.content().x + f(loc.col) * self.cell - doc.scroll_x, .y = self.bounds.y + pad + f(loc.row + 1) * self.line_height - doc.scroll_y };
+}
+pub fn textCaret(self: *const View, c: Canvas, doc: *const Doc) void {
+    // Use the prepared visual row and column, including wraps and inlay
+    // hints. The painted caret can still be travelling from another line.
+    const target = self.caret.target;
+    const code = self.content();
+    c.clipped(code).textCaret(code.x + target.x * self.cell - doc.scroll_x, code.y + pad + target.y * self.line_height - doc.scroll_y, self.line_height);
 }
 pub fn mapTo(self: *const View, doc: *Doc, y: f32, grab: f32, mini: bool) void {
     const track = if (mini) self.map else self.verticalTrack();
@@ -430,7 +439,7 @@ fn paintBlame(self: *const View, c: Canvas, end_x: f32, y: f32, line: Blame.Line
     const room = ui.right(c.clip) - x - 4;
     if (x < c.clip.x or room <= 0) return;
     const font = c.font(.ui, size);
-    const suffix = if (line.uncommitted()) c.tr("未提交") else line.hash;
+    const suffix = if (line.uncommitted()) translate(.uncommitted) else line.hash;
     const suffix_width = @ceil(font.width(suffix)) + 2;
     if (room < suffix_width) return;
     const separator = "  ·  ";
@@ -442,7 +451,7 @@ fn paintBlame(self: *const View, c: Canvas, end_x: f32, y: f32, line: Blame.Line
     try c.label(rect(x, y, room, self.line_height), value, size, c.tone(0x858a90, 0x6a7480));
 }
 
-pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, scheme: *const Scheme, debug: ?DebugInfo, blame: ?*const Blame) !void {
+pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, scheme: *const Scheme, debug: ?DebugInfo, blame: ?*const Blame, input: ?Preedit.Input) !void {
     const palette = scheme.palette(canvas.list.theme, idx.lang);
     const b = self.bounds;
     if (b.empty()) return;
@@ -459,7 +468,8 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
     const last = @min(count, first + ui.index(b.height / self.line_height) + 3);
     const y0 = b.y + pad - doc.scroll_y;
     _ = try c.hit(b, .code, "");
-    const caret_y = y0 + self.caret.point.y * self.line_height;
+    const preedit = if (input) |p| Preedit.init(doc, p, origin, self.cell, code.x, ui.right(code)) else null;
+    const caret_y = y0 + (if (preedit) |p| f(p.visual) else self.caret.point.y) * self.line_height;
     const emphasis = if (self.reduced) @as(f32, 0) else @exp2(-@max(0, c.time - self.last_move) * 7);
     if (!doc.caret.selected()) {
         const row_bounds = rect(b.x, caret_y, b.width - self.map_width, self.line_height);
@@ -501,11 +511,11 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
                 } else if (idx.definitions.at(row)) |symbol| try DefinitionIcon.paint(c, cell, symbol);
             }
             const gutter = rect(b.x + bp_width, y, self.gutter - fold_lane - bp_width - links, self.line_height);
-            const heat = try c.hit(gutter, .{ .gutter = row }, c.tr("切换书签"));
+            const heat = try c.hit(gutter, .{ .gutter = row }, translate(.toggle_bookmark));
             const marked = std.mem.findScalar(usize, doc.bookmarks.items, row) != null;
             if (file_session) |session| {
                 const location = rect(b.x, y, bp_width, self.line_height);
-                const hover = try c.hit(location, .{ .breakpoint = row }, c.tr("切换断点"));
+                const hover = try c.hit(location, .{ .breakpoint = row }, translate(.toggle_breakpoint));
                 const dot = rect(b.x + 3.5, y + (self.line_height - 10) * 0.5, 10, 10);
                 if (session.breakpoint(doc.path, row + 1)) |i| {
                     const bp = session.breakpoints.items[i];
@@ -529,7 +539,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             if (fold) |r| {
                 const arrow = rect(lane.x, y, lane.width - 1, self.line_height);
                 // Keep the hit map live even before the first hover frame.
-                _ = try c.hit(arrow, .{ .fold = row }, if (hint) |h| h.tip else c.tr("折叠代码块"));
+                _ = try c.hit(arrow, .{ .fold = row }, if (hint) |h| h.tip else translate(.fold_block));
                 if (show_folds) {
                     const normal = if (hint) |h| h.mark orelse colors.sub else colors.muted;
                     const tint = if (arrow.contains(c.controls.pointer)) colors.ink else normal;
@@ -547,6 +557,16 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             const shade = if (cursor.col >= guide and cursor.col < guide + doc.tabs.size) c.tone(0x39393a, 0xbcc7d6) else c.tone(0x2a2a2c, 0xdfe4ec);
             try body.vline(x, y, self.line_height, alpha(shade, 0.74));
         }
+        if (preedit) |p| {
+            if (visual == p.visual) {
+                // Split syntax runs at UTF-8 boundaries, even inside a token.
+                try self.paintCode(body, doc, &palette, &runs, part, part.start, p.start, p.prefix_origin, y, false);
+                try self.paintCode(body, doc, &palette, &runs, part, p.end, part.end, p.suffix_origin, y, true);
+                try self.run(body, p.x, y, 0, try c.scratch.dupe(u8, p.text), colors.ink, .{});
+                try body.hline(p.x, y + self.line_height - 2, p.width, alpha(colors.ink, 0.72));
+                continue;
+            }
+        }
         try self.paintMatches(body, part, bytes, origin, y);
         const range = doc.caret.range();
         if (range.end > start + part.start and range.start <= extent and range.start != range.end) {
@@ -555,46 +575,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             const width = part.beforeColumn(right) -| part.screenColumn(left);
             if (width != 0) try body.fill(rect(origin + f(part.screenColumn(left)) * self.cell, y, f(width) * self.cell, self.line_height), colors.selected, 0);
         }
-        for (part.hints) |*inlay| {
-            const cells = inlay.width(part.wrap_width);
-            if (cells == 0) continue;
-            const x = origin + f(part.beforeColumn(inlay.column)) * self.cell;
-            if (x > ui.right(code)) break;
-            const w = f(cells) * self.cell;
-            if (x + w < code.x) continue;
-            const h = @min(self.line_height - 2, self.glyph_size * 1.07);
-            const badge = rect(x + self.cell * 0.12, y + (self.line_height - h) * 0.5, w - self.cell * 0.41, h);
-            try body.fill(badge, c.tone(0x292d33, 0xe3e8ee), 3);
-            try body.text(badge, .{
-                // A server reply may resize or reorder the document's cache
-                // before the next paint. Keep visible text with this frame.
-                .value = try c.scratch.dupe(u8, inlay.text()),
-                .face = .editor,
-                .centered = true,
-                .size = self.glyph_size * 0.78,
-                .color = switch (inlay.kind) {
-                    .parameter => c.tone(0xa9b7c6, 0x506073),
-                    .type_hint => ui.mix(c.tone(0xa9b7c6, 0x506073), palette.color(.type_name), 0.68),
-                },
-            });
-        }
-        runs.begin(doc, part);
-        while (runs.next()) |piece| {
-            const x = origin + f(part.screenColumn(piece.column)) * self.cell;
-            if (x > ui.right(code)) break;
-            if (x + f(piece.width) * self.cell < code.x) continue;
-            const shade = palette.color(piece.role);
-            const font = palette.font(piece.role);
-            // Preserve logical tab stops in strings and comments.
-            var begin: usize = 0;
-            var column = piece.column;
-            while (std.mem.findScalarPos(u8, piece.value, begin, '\t')) |tab| {
-                if (tab > begin) try self.run(body, origin, y, part.screenColumn(column), piece.value[begin..tab], shade, font);
-                column += part.tabs.width(piece.value[begin .. tab + 1], column);
-                begin = tab + 1;
-            }
-            if (begin < piece.value.len) try self.run(body, origin, y, part.screenColumn(column), piece.value[begin..], shade, font);
-        }
+        try self.paintCode(body, doc, &palette, &runs, part, part.start, part.end, origin, y, false);
         if (!part.continues) if (hint) |summary| {
             const hidden = fold.?.last - row;
             const w = badgeWidth(hidden);
@@ -637,14 +618,79 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
         }
     }
     if (self.focused) {
-        const age = @max(0, c.time - self.last_move);
-        const blink = if (age < 0.48 or self.reduced) @as(f32, 1) else 1 - ui.ease((-@cos((age - 0.48) * 5.25) + 0.2) * 2.6);
-        const x = origin + self.caret.point.x * self.cell;
-        const width = 1.45 + @min(1.3, @abs(self.caret.target.x - self.caret.point.x) * 0.2);
-        try body.fill(rect(x - width * 0.5, caret_y + 1.7, width, self.line_height - 3.4), alpha(c.tone(0xf4f4f4, 0x0d2340), blink), 0);
+        const x = if (preedit) |p| p.cursor_x else origin + self.caret.point.x * self.cell;
+        if (preedit != null) {
+            c.clipped(code).textCaret(x, caret_y, self.line_height);
+        } else self.textCaret(c, doc);
+        const opacity = if (preedit != null or self.reduced or self.caret.moving()) 1 else caretOpacity(c.time - self.last_move);
+        const width = if (preedit != null) 1.45 else 1.45 + @min(1.3, @abs(self.caret.target.x - self.caret.point.x) * 0.2);
+        try body.fill(rect(x - width * 0.5, caret_y + 1.7, width, self.line_height - 3.4), alpha(c.tone(0xf4f4f4, 0x0d2340), opacity), 0);
     }
     try self.paintMap(c, doc, idx, &palette);
     if (self.max_x > 0) try self.scrollbar(canvas, self.horizontalTrack(), self.hbar, .hscroll);
+}
+
+/// Continuous fade with a nonzero minimum and no fully transparent interval.
+fn caretOpacity(age: f32) f32 {
+    const phase = @max(0, age - 0.6) * (2 * std.math.pi / 1.8);
+    return 0.77 + 0.23 * @cos(phase);
+}
+
+test "idle caret breathes continuously without disappearing" {
+    const t = std.testing;
+    try t.expectEqual(@as(f32, 1), caretOpacity(0.5));
+    try t.expectApproxEqAbs(@as(f32, 0.54), caretOpacity(1.5), 0.001);
+    try t.expectApproxEqAbs(@as(f32, 1), caretOpacity(2.4), 0.001);
+}
+
+fn paintCode(self: *const View, body: Canvas, doc: *const Doc, palette: *const Scheme.Palette, runs: *Runs, part: Wrapping.Line, from: usize, to: usize, origin: f32, y: f32, after_preedit: bool) !void {
+    for (part.hints) |*inlay| {
+        if (inlay.byte < from or inlay.byte > to or (after_preedit and inlay.byte == from)) continue;
+        const cells = inlay.width(part.wrap_width);
+        if (cells == 0) continue;
+        const x = origin + f(part.beforeColumn(inlay.column)) * self.cell;
+        if (x > ui.right(body.clip)) break;
+        const w = f(cells) * self.cell;
+        if (x + w < body.clip.x) continue;
+        const h = @min(self.line_height - 2, self.glyph_size * 1.07);
+        const badge = rect(x + self.cell * 0.12, y + (self.line_height - h) * 0.5, w - self.cell * 0.41, h);
+        try body.fill(badge, body.tone(0x292d33, 0xe3e8ee), 3);
+        try body.text(badge, .{
+            // A server reply may resize or reorder the document's cache
+            // before the next paint. Keep visible text with this frame.
+            .value = try body.scratch.dupe(u8, inlay.text()),
+            .face = .editor,
+            .centered = true,
+            .size = self.glyph_size * 0.78,
+            .color = switch (inlay.kind) {
+                .parameter => body.tone(0xa9b7c6, 0x506073),
+                .type_hint => ui.mix(body.tone(0xa9b7c6, 0x506073), palette.color(.type_name), 0.68),
+            },
+        });
+    }
+    if (from == to) return;
+    runs.begin(doc, part);
+    runs.end = to;
+    if (from != part.start) {
+        runs.offset = from;
+        runs.column = part.columnAt(doc.line(part.row), from);
+    }
+    while (runs.next()) |piece| {
+        const x = origin + f(part.screenColumn(piece.column)) * self.cell;
+        if (x > ui.right(body.clip)) break;
+        if (x + f(piece.width) * self.cell < body.clip.x) continue;
+        const shade = palette.color(piece.role);
+        const font = palette.font(piece.role);
+        // Preserve logical tab stops in strings and comments.
+        var begin: usize = 0;
+        var column = piece.column;
+        while (std.mem.findScalarPos(u8, piece.value, begin, '\t')) |tab| {
+            if (tab > begin) try self.run(body, origin, y, part.screenColumn(column), piece.value[begin..tab], shade, font);
+            column += part.tabs.width(piece.value[begin .. tab + 1], column);
+            begin = tab + 1;
+        }
+        if (begin < piece.value.len) try self.run(body, origin, y, part.screenColumn(column), piece.value[begin..], shade, font);
+    }
 }
 
 fn scrollbar(self: *const View, c: Canvas, track: Rect, thumb: Rect, action: ui.Action) !void {

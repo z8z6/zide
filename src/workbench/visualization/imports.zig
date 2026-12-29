@@ -1,5 +1,6 @@
 //! A source-level import view. Nodes refer to token offsets in the current
 //! document revision. Navigation is resolved by the workspace, never by the UI.
+const translate = @import("../../strings.zig").tr;
 const messages = @import("../../strings.zig").catalog;
 const std = @import("std");
 const ui = @import("../interface.zig");
@@ -21,11 +22,11 @@ const fan_out = 8;
 const Kind = struct { icon: ui.Icon, title: []const u8, accent: ui.Color, wire: ui.Color };
 fn kind(theme: ui.Theme, lang: Language, name: []const u8) Kind {
     const colors = theme.colors();
-    if (lang == .c or lang == .cpp) return .{ .icon = languageIcon(lang), .title = ui.i18n.text("头文件"), .accent = rgb(0x196abb), .wire = colors.sky };
-    if (lang != .zig and lang != .zon) return .{ .icon = languageIcon(lang), .title = ui.i18n.text("模块"), .accent = rgb(0x8247bd), .wire = colors.lilac };
-    if (std.mem.endsWith(u8, name, ".zig")) return .{ .icon = .zig, .title = ui.i18n.text("本地文件"), .accent = rgb(0xb96918), .wire = colors.gold };
-    if (std.mem.eql(u8, name, "std")) return .{ .icon = .library, .title = ui.i18n.text("标准库"), .accent = rgb(0x8247bd), .wire = colors.lilac };
-    return .{ .icon = .cube, .title = ui.i18n.text("模块"), .accent = rgb(0x196abb), .wire = colors.sky };
+    if (lang == .c or lang == .cpp) return .{ .icon = languageIcon(lang), .title = translate(.header), .accent = rgb(0x196abb), .wire = colors.sky };
+    if (lang != .zig and lang != .zon) return .{ .icon = languageIcon(lang), .title = translate(.module), .accent = rgb(0x8247bd), .wire = colors.lilac };
+    if (std.mem.endsWith(u8, name, ".zig")) return .{ .icon = .zig, .title = translate(.local_file), .accent = rgb(0xb96918), .wire = colors.gold };
+    if (std.mem.eql(u8, name, "std")) return .{ .icon = .library, .title = translate(.stdlib), .accent = rgb(0x8247bd), .wire = colors.lilac };
+    return .{ .icon = .cube, .title = translate(.module), .accent = rgb(0x196abb), .wire = colors.sky };
 }
 
 const Card = struct {
@@ -106,7 +107,7 @@ fn connections(scene: Scene, g: ui.Canvas, n: usize) !void {
         const r = place(self, node, i, span / 2 - leaf_width, (f(i) - 0.5 * f(n - 1)) * row_height, leaf_width);
         if (r.y > bottom(self.bounds) + 16 * s or bottom(r) < self.bounds.y - 16 * s) continue;
         inputs[i] = .{
-            .label = try g.formatText(messages.message("{s}   ·   第 {d} 行"), .{ style.title, link.row + 1 }),
+            .label = try g.formatText(messages.message(.file_at_line), .{ style.title, link.row + 1 }),
             .color = style.wire,
             .connected = true,
         };
@@ -121,7 +122,7 @@ fn connections(scene: Scene, g: ui.Canvas, n: usize) !void {
             .bounds = r,
             .id = i,
             .active = active,
-            .tip = try g.formatText(messages.message("{s}    第 {d} 行 · 单击定位，双击跳转到定义"), .{ name, link.row + 1 }),
+            .tip = try g.formatText(messages.message(.line_click_to_locate_double_click_to_go), .{ name, link.row + 1 }),
         };
         count += 1;
     }
@@ -145,12 +146,12 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     try scene.grid(c, region, 0, std.math.clamp(fit, 0.57, 1.28));
     if (count != 0) try connections(scene, c, count);
     return .{
-        .title = try c.formatText(messages.message("直接导入   {d}{s}"), .{ count, if (links.len > max_links) "+" else "" }),
-        .detail = c.tr("依赖图"),
+        .title = try c.formatText(messages.message(.direct_import_count), .{ count, if (links.len > max_links) "+" else "" }),
+        .detail = translate(.dependency_graph),
         .empty = if (count != 0) null else if ((doc.index.lang == .zig or doc.index.lang == .zon) and doc.text().len > 512 * 1024)
-            c.tr("仅分析 512 KiB 以内的 Zig 源码")
+            translate(.only_zig_sources_up_to_512_kib_are)
         else
-            c.tr("没有直接导入"),
+            translate(.no_direct_imports),
     };
 }
 

@@ -1,3 +1,4 @@
+const translate = @import("../../messages.zig").tr;
 const shared = @import("../../i18n.zig").shared;
 const std = @import("std");
 const ui = @import("../controls.zig");
@@ -19,24 +20,24 @@ pub fn draw(self: *Picker, c: Popup.Canvas, b: ui.Rect) !void {
     const title_icon: ui.Icon = if (remote != null) .server else if (mode.saving()) .save else .folder_open;
     try c.icon(rect(x, b.y + 8, 22, 26), title_icon, 17, c.list.theme.iconColor(title_icon));
     try c.strong(rect(x + 30, b.y + 5, 190, 33), c.tr(self.options.title orelse mode.title()), 14.5, colors.ink);
-    const host = if (remote) |r| r.label else c.tr("本机");
+    const host = if (remote) |r| r.label else translate(.local);
     if (b.width >= 365) try c.text(rect(x + 205, b.y + 6, b.width - 275, 30), .{ .value = host, .size = 12, .right = true, .color = if (remote != null) colors.aqua else colors.muted });
-    try c.flatTool(rect(end - 20, b.y + 8, 25, 25), .close, .close, c.tr("取消"), false);
+    try c.flatTool(rect(end - 20, b.y + 8, 25, 25), .close, .close, translate(.cancel), false);
 
     const nav = b.y + 43;
     try c.toolbarSurface(rect(b.x + 1, nav - 5, b.width - 2, 38), 0);
-    try c.tool(rect(x - 2, nav, 28, 28), .up, .up, c.tr("上级目录   Alt + ↑"), false);
-    try c.tool(rect(x + 28, nav, 27, 28), .refresh, .refresh, c.tr("刷新   F5"), false);
+    try c.tool(rect(x - 2, nav, 28, 28), .up, .up, translate(.up_alt), false);
+    try c.tool(rect(x + 28, nav, 27, 28), .refresh, .refresh, translate(.refresh_f5), false);
     var last = end;
     if (remote == null) {
         last -= 28;
-        try c.tool(rect(last, nav, 28, 28), .new_folder, .plus, c.tr("新建文件夹"), self.creating);
+        try c.tool(rect(last, nav, 28, 28), .new_folder, .plus, translate(.new_folder), self.creating);
     }
     last -= 29;
-    try c.tool(rect(last, nav, 28, 28), .hidden, .eye, c.tr("显示隐藏项   Ctrl + H"), self.hidden);
+    try c.tool(rect(last, nav, 28, 28), .hidden, .eye, translate(.show_hidden_items_ctrl_h), self.hidden);
     const location = rect(x + 61, nav, last - x - 67, 28);
     try self.location.paint(c, location, .{ .focused = self.focus == .path, .invalid = self.validation.invalid == .path });
-    _ = try c.hit(location, .path, c.tr("定位到路径   Ctrl + L"));
+    _ = try c.hit(location, .path, translate(.go_to_path_ctrl_l));
 
     const filename = !mode.isFolder() or self.creating;
     const body = rect(x, b.y + 82, end - x, @max(8, b.height - (if (filename) @as(f32, 181) else 144)));
@@ -52,7 +53,7 @@ pub fn draw(self: *Picker, c: Popup.Canvas, b: ui.Rect) !void {
     try rows(self, c.clipped(list), list);
     if (filename) {
         const y = bottom(body) + 9;
-        try c.label(rect(x, y, 63, 28), if (self.creating) c.tr("文件夹名") else c.tr("文件名"), 12.3, colors.sub);
+        try c.label(rect(x, y, 63, 28), if (self.creating) translate(.folder) else translate(.file_name), 12.3, colors.sub);
         const field = rect(x + 65, y, end - x - 65, 28);
         try self.nameField().paint(c, field, .{ .focused = self.focus == .name, .invalid = self.validation.invalid == .name });
         _ = try c.hit(field, .name, "");
@@ -62,21 +63,21 @@ pub fn draw(self: *Picker, c: Popup.Canvas, b: ui.Rect) !void {
     const selected = self.selectionCount();
     if (self.validation.invalid == null) {
         const text = if (self.reader.future != null)
-            c.tr("正在读取目录…")
+            translate(.reading_folder)
         else if (self.creating)
-            c.tr("在当前目录下创建")
+            translate(.create_a_folder_here)
         else if (self.reader.page.truncated)
-            c.tr("仅显示部分目录项，可直接输入路径")
+            translate(.partial_list_enter_a_path_to_go_directly)
         else if (mode.multi())
-            (if (selected == 0) c.tr("按 Ctrl 或 Shift 多选文件夹") else try shared.count(c.scratch, selected, "已选择 1 个文件夹", "已选择 {d} 个文件夹"))
+            (if (selected == 0) translate(.hold_ctrl_or_shift_to_select_several_folders) else try shared.count(c.scratch, selected, .label_1_folder_selected, .folders_selected))
         else if (self.options.hint) |tip|
             c.tr(tip)
         else
-            try shared.count(c.scratch, self.visible.items.len, "1 项", "{d} 项");
+            try shared.count(c.scratch, self.visible.items.len, .one_item, .item_count);
         try c.label(hint, text, 11.8, colors.muted);
     }
-    try Popup.button(c, rect(end - 178, y, 76, 30), .cancel, c.tr("取消"), false, false, false);
-    try Popup.button(c, rect(end - 94, y, 94, 30), .accept, if (self.creating) c.tr("创建并进入") else c.tr(self.options.accept_label orelse mode.acceptLabel()), true, false, false);
+    try Popup.button(c, rect(end - 178, y, 76, 30), .cancel, translate(.cancel), false, false, false);
+    try Popup.button(c, rect(end - 94, y, 94, 30), .accept, if (self.creating) translate(.create) else c.tr(self.options.accept_label orelse mode.acceptLabel()), true, false, false);
 }
 
 fn shortcuts(self: *Picker, c: Popup.Canvas, box: ui.Rect) !void {
@@ -90,7 +91,7 @@ fn shortcuts(self: *Picker, c: Popup.Canvas, box: ui.Rect) !void {
         if (y > bottom(box)) break;
         const drive = !remote and path.len == 3 and path[1] == ':';
         if (i == 0 or (drive and !drives)) {
-            try c.strong(rect(box.x + 12, y, box.width - 20, 24), if (remote) c.tr("远程位置") else if (drive) c.tr("此电脑") else c.tr("工作区"), 11.5, colors.muted);
+            try c.strong(rect(box.x + 12, y, box.width - 20, 24), if (remote) translate(.remote) else if (drive) translate(.this_pc) else translate(.workspace), 11.5, colors.muted);
             drives = drive;
             y += 24;
         }
@@ -113,7 +114,7 @@ fn rows(self: *Picker, c: Popup.Canvas, b: ui.Rect) !void {
     self.rows = @max(1, ui.index((b.height - 4) / step));
     self.first = @min(self.first, count -| self.rows);
     if (self.reader.future != null or count == 0) {
-        if (self.validation.invalid == null) try c.center(b, if (self.reader.future != null) c.tr("正在读取目录…") else c.tr("此目录没有可选项"), 12.5, colors.muted);
+        if (self.validation.invalid == null) try c.center(b, if (self.reader.future != null) translate(.reading_folder) else translate(.no_items_to_select), 12.5, colors.muted);
         return;
     }
     var highlight = c.listHighlight(@src(), .{ .gap = 1 });

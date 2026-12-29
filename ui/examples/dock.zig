@@ -101,7 +101,7 @@ const Demo = struct {
         if (s.controls.pointerHit()) |hit| {
             if (hit.resize) |axis| s.window.cursor = if (axis == .horizontal) .horizontal else .vertical;
         }
-        if (try s.renderer.draw(w, h, s.scale, now, ui.rgb(0x101114), s.list.commands.items)) s.request();
+        if (try s.present(w, h, now, ui.rgb(0x101114))) s.request();
     }
     fn click(self: *Demo, s: *Desktop.Surface, a: Action) void {
         switch (a) {

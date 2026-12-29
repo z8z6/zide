@@ -210,13 +210,14 @@ pub fn mutating(self: *const Panel) bool {
     return if (self.active) |task| task.req.op.writes() else false;
 }
 pub fn caption(zh: []const u8, en: []const u8) i18n.Message {
-    const value = i18n.caption(zh);
-    return if (std.mem.eql(u8, value.en, zh)) .{ .zh = zh, .en = en } else value;
+    var value = i18n.caption(zh);
+    if (std.mem.eql(u8, value.get(.en), zh)) value.set(.en, en);
+    return value;
 }
 
 pub fn errorMessage(self: *const Panel) ?[]const u8 {
     const message = self.errorCaption() orelse return null;
-    return message.text(i18n.language());
+    return message.get(i18n.language());
 }
 
 fn errorCaption(self: *const Panel) ?i18n.Message {
@@ -249,11 +250,11 @@ fn errorCaption(self: *const Panel) ?i18n.Message {
 
 pub fn mergeComplete(op: Merge.Operation) i18n.Message {
     return switch (op) {
-            .rebase => caption("冲突已解决并暂存。下一步在终端执行 git rebase --continue", "Resolved and staged. Run git rebase --continue in a terminal."),
-            .pick => caption("冲突已解决并暂存。下一步在终端执行 git cherry-pick --continue", "Resolved and staged. Run git cherry-pick --continue in a terminal."),
-            .revert => caption("冲突已解决并暂存。下一步在终端执行 git revert --continue", "Resolved and staged. Run git revert --continue in a terminal."),
-            .merge => caption("冲突已解决并暂存。检查结果后提交，或在终端执行 git merge --continue", "Resolved and staged. Review and commit, or run git merge --continue."),
-            .other => caption("冲突已解决并暂存，请检查更改", "Resolved and staged. Review your changes."),
+        .rebase => caption("冲突已解决并暂存。下一步在终端执行 git rebase --continue", "Resolved and staged. Run git rebase --continue in a terminal."),
+        .pick => caption("冲突已解决并暂存。下一步在终端执行 git cherry-pick --continue", "Resolved and staged. Run git cherry-pick --continue in a terminal."),
+        .revert => caption("冲突已解决并暂存。下一步在终端执行 git revert --continue", "Resolved and staged. Run git revert --continue in a terminal."),
+        .merge => caption("冲突已解决并暂存。检查结果后提交，或在终端执行 git merge --continue", "Resolved and staged. Review and commit, or run git merge --continue."),
+        .other => caption("冲突已解决并暂存，请检查更改", "Resolved and staged. Review your changes."),
     };
 }
 

@@ -1,3 +1,4 @@
+const translate = @import("../strings.zig").tr;
 const std = @import("std");
 const i18n = @import("zide_ui").i18n;
 const columns = @import("zide_ui").columns;
@@ -220,7 +221,7 @@ pub fn poll(self: *Job, ms: u64) !?bool {
     if (self.cancelled) {
         if (result) |r| self.release(r) else |_| {}
         self.success = false;
-        try self.log(i18n.text("已停止"));
+        try self.log(translate(.stopped));
     } else if (result) |r| {
         defer self.release(r);
         self.success = r.term.success();
@@ -228,14 +229,14 @@ pub fn poll(self: *Job, ms: u64) !?bool {
         try self.addOutput(r.stderr);
         const duration = ms -| self.started;
         try self.log(if (self.success.?)
-            try std.fmt.bufPrint(&buf, "{s}   {d} ms", .{ i18n.text("完成"), duration })
+            try std.fmt.bufPrint(&buf, "{s}   {d} ms", .{ translate(.done), duration })
         else if (r.term == .exited)
-            try std.fmt.bufPrint(&buf, "{s}   ·   {s} {d}   ·   {d} ms", .{ i18n.text("失败"), i18n.text("退出码"), r.term.exited, duration })
+            try std.fmt.bufPrint(&buf, "{s}   ·   {s} {d}   ·   {d} ms", .{ translate(.failed), translate(.exit_code), r.term.exited, duration })
         else
-            try std.fmt.bufPrint(&buf, "{s}   {d} ms", .{ i18n.text("失败"), duration }));
+            try std.fmt.bufPrint(&buf, "{s}   {d} ms", .{ translate(.failed), duration }));
     } else |err| {
         self.success = false;
-        try self.log(try std.fmt.bufPrint(&buf, "{s}   {s}", .{ i18n.text("无法执行命令"), @errorName(err) }));
+        try self.log(try std.fmt.bufPrint(&buf, "{s}   {s}", .{ translate(.could_not_execute_command), @errorName(err) }));
     }
     try self.report.finish(self.allocator, self.success orelse false, self.cancelled);
     return self.success;

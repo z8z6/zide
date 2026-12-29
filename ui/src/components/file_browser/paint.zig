@@ -1,4 +1,5 @@
 //! Toolbar actions, icon themes and optional thumbnails are provided by the host.
+const translate = @import("../../messages.zig").tr;
 const shared = @import("../../i18n.zig").shared;
 const std = @import("std");
 const ui = @import("../controls.zig");
@@ -18,8 +19,8 @@ pub const FileIcon = struct {
     label: []const u8 = "文件",
 };
 
-fn heading(c: anytype, title: []const u8) []const u8 {
-    return if (title.len == 0) c.tr("文件") else title;
+fn heading(title: []const u8) []const u8 {
+    return if (title.len == 0) translate(.files) else title;
 }
 
 fn fileIcon(theme: Theme, _: []const u8) FileIcon {
@@ -40,8 +41,9 @@ pub fn Options(comptime A: type, comptime Item: type) type {
         map: *const fn (Browser.Action) A,
         primary: ?struct { action: A, label: []const u8, tip: []const u8, icon: ui.Icon = .plus } = null,
         tools: []const Tool(A) = &.{},
-        /// A host may hide the status strip until its info button is pressed.
-        info: ?@import("../panel_info.zig").Button(A) = null,
+        /// File metadata is supplied by the host, never read during layout.
+        selected_bytes: ?u64 = null,
+        selection: ?*const Browser.Selection = null,
         remove_root_tip: ?[]const u8 = null,
         file_icon: *const fn (Theme, []const u8) FileIcon = fileIcon,
         /// Return true if a thumbnail was drawn. The browser adds an icon badge.
@@ -72,9 +74,9 @@ pub fn paint(self: *Browser, canvas: anytype, b: ui.Rect, source: anytype, optio
         }
     }
     for ([_]struct { Browser.Navigation, ui.Icon, []const u8, bool }{
-        .{ .back, .back, c.tr("后退"), self.history_position > 0 },
-        .{ .forward, .forward, c.tr("前进"), self.history_position + 1 < self.history_count },
-        .{ .up, .up, c.tr("上级目录"), self.dir != null },
+        .{ .back, .back, translate(.go_back), self.history_position > 0 },
+        .{ .forward, .forward, translate(.forward), self.history_position + 1 < self.history_count },
+        .{ .up, .up, translate(.up), self.dir != null },
     }) |entry| {
         if (b.width < 315 and entry[0] != .up) continue;
         const r = rect(x, b.y + 5, 25, 25);
@@ -86,13 +88,7 @@ pub fn paint(self: *Browser, canvas: anytype, b: ui.Rect, source: anytype, optio
     var end = right(b) - 5;
     if (b.width >= 155) {
         end -= 28;
-        try c.tool(rect(end, b.y + 5, 25, 25), options.map(.{ .navigate = .view }), if (self.grid) .file_list else .grid, if (self.grid) c.tr("切换列表视图") else c.tr("切换缩略图"), false);
-    }
-    if (options.info) |info| {
-        if (end - x >= 97) {
-            end -= 28;
-            try info.paint(c, rect(end, b.y + 5, 25, 25));
-        }
+        try c.tool(rect(end, b.y + 5, 25, 25), options.map(.{ .navigate = .view }), if (self.grid) .file_list else .grid, if (self.grid) translate(.list_view) else translate(.grid_view), false);
     }
     for (options.tools) |tool| {
         if (b.width < tool.min_width or end - x < 126) continue;
@@ -106,7 +102,7 @@ pub fn paint(self: *Browser, canvas: anytype, b: ui.Rect, source: anytype, optio
     self.filter_rect = rect(end - w - 6, b.y + 6, w, 23);
     const query = self.query[0..self.len];
     const input = self.filter_rect;
-    const heat = try c.hit(input, options.map(.{ .navigate = .filter }), c.tr("按名称筛选文件和文件夹"));
+    const heat = try c.hit(input, options.map(.{ .navigate = .filter }), translate(.filter_files_and_folders_by_name));
     try c.fieldSurface(input, .{ .focused = self.filtering, .hovered = heat > 0, .heat = heat }, 5, colors.field);
     try c.icon(rect(input.x + 4, input.y, 19, 23), .search, 13, c.list.theme.iconColor(.search));
     const field = rect(input.x + 26, input.y, w - 33, input.height);
@@ -115,45 +111,49 @@ pub fn paint(self: *Browser, canvas: anytype, b: ui.Rect, source: anytype, optio
         const start = @min(field.x, right(field) - width - 2);
         const text_area = c.clipped(field);
         try text_area.code(rect(start, field.y, width + 3, field.height), query, 12.5, colors.ink);
-        if (self.filtering) try text_area.vline(start + width + 1, field.y + 5, 13, colors.ink);
+        if (self.filtering) {
+            text_area.textCaret(start + width + 1, field.y + 5, 13);
+            try text_area.vline(start + width + 1, field.y + 5, 13, colors.ink);
+        }
     }
     const path = if (second_row) rect(b.x + 5, b.y + 37, b.width - 10, 26) else rect(x + 4, b.y + 4, input.x - x - 10, 27);
     self.path_bounds = if (path.width >= 64) path.intersect(c.clip) else .{};
     if (second_row) try c.toolbarSurface(rect(b.x, b.y + 36, b.width, 29), 0);
     if (!self.path_bounds.empty()) try breadcrumbs(self, c.clipped(path), source, options);
     const top: f32 = if (second_row) 65 else 36;
-    const body = rect(b.x, b.y + top, b.width, b.height - top);
+    const status_h: f32 = 22;
+    const body = rect(b.x, b.y + top, b.width, @max(0, b.height - top - status_h));
     const width: f32 = if (b.width > 460) std.math.clamp(self.tree_width, 118, @min(b.width * 0.45, 340)) else 0;
     self.tree = rect(body.x, body.y, width, body.height);
     if (width > 0) {
         try paintTree(self, c.clipped(self.tree), source, options);
         const divider = right(self.tree);
-        const grip = try c.divider(rect(divider, body.y, 1.5, body.height), .horizontal, options.map(.divider), c.tr("调整目录宽度"));
+        const grip = try c.divider(rect(divider, body.y, 1.5, body.height), .horizontal, options.map(.divider), translate(.resize_directory_tree));
         try c.fill(rect(divider, body.y, 1.5, body.height), ui.mix(colors.field, colors.accent, grip), 0);
     }
     const area = rect(right(self.tree) + 2, body.y, body.width - width - 2, body.height);
-    const status_h: f32 = if (options.info == null or options.info.?.open) 22 else 0;
-    self.view = rect(area.x, area.y, area.width, area.height - status_h).intersect(c.clip);
+    self.view = area.intersect(c.clip);
     try paintEntries(self, c.clipped(self.view), source, options);
-    if (status_h == 0) return;
-    const status = rect(area.x, bottom(area) - status_h, area.width, status_h);
+    const status = rect(b.x, bottom(b) - status_h, b.width, status_h);
     try c.paintStyle(status, c.style(.footer), 0);
-    const total = try shared.count(c.scratch, self.total, "1 项", "{d} 项");
-    const caption = if (source.truncated) try c.format("{s}{s}", .{ total, c.tr(" · 部分内容") }) else total;
-    const reserved = @min(status.width, @max(80, c.font(.ui, 11.3).width(caption) + 28));
-    try c.label(rect(status.x + 10, status.y, reserved - 12, 22), caption, 11.3, colors.muted);
-    if (self.selected) |i| {
-        try c.text(rect(status.x + reserved, status.y, status.width - reserved - 13, 22), .{ .value = source.relative(i), .size = 11.3, .right = true, .color = colors.sub });
-    }
+    const total = try shared.count(c.scratch, self.total, .one_item, .item_count);
+    const count = if (self.multi_select and options.selection != null) options.selection.?.ids.items.len else @as(usize, @intFromBool(self.selected != null));
+    const selected = try c.formatText(shared.message(.selected_count), .{count});
+    const caption = try c.format("{s}{s}   ·   {s}", .{ total, if (source.truncated) translate(.partial) else "", selected });
+    const size = if (options.selected_bytes) |n| try c.formatBytes(n) else "";
+    const font = c.font(.ui, 11.3);
+    const reserved = if (size.len != 0) @ceil(font.width(size)) + 10 else 0;
+    const available = @max(0, status.width - reserved - 18);
+    const left = if (font.width(caption) <= available) caption else try c.format("{d} / {d}", .{ count, self.total });
+    try c.label(rect(status.x + 9, status.y, available, status_h), left, 11.3, colors.muted);
+    if (size.len != 0) try c.text(rect(right(status) - reserved - 9, status.y, reserved, status_h), .{ .value = size, .size = 11.3, .right = true, .color = colors.sub });
 }
 /// Work from parent IDs, not path separators. This also handles remote
 /// folders, repeated names and the synthetic roots of a multi-root workspace.
 fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !void {
     const b = self.path_bounds;
     const colors = c.colors();
-    // The active segment uses bold text. Account for that face and the
-    // fitted-title inset before deciding whether a breadcrumb needs elision.
-    const font = c.font(.strong, 12.2);
+    const pad = 6;
     const Crumb = struct { id: ?usize, label: []const u8, width: f32, tip: []const u8 };
     var trail: std.ArrayList(Crumb) = .empty;
     defer trail.deinit(c.scratch);
@@ -161,16 +161,18 @@ fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !v
     while (id) |i| {
         if (i >= source.items.len or !source.items[i].folder) break;
         const name = source.label(i);
-        try trail.append(c.scratch, .{ .id = i, .label = name, .width = @min(164, @ceil(font.width(name)) + 16), .tip = source.items[i].path });
+        const font = c.font(if (i == self.dir and self.len == 0) .strong else .ui, 12.2);
+        try trail.append(c.scratch, .{ .id = i, .label = name, .width = @min(164, @ceil(font.width(name)) + 2 * pad), .tip = source.items[i].path });
         id = source.items[i].parent;
         if (id != null and id.? >= i) break;
     }
     const root_name = if (source.multiple() or source.title.len == 0) c.tr(source.home) else source.title;
-    const root_tip = if (source.hint.len > 0) source.hint else if (source.roots.len == 1) source.roots[0] else c.tr("返回根目录");
-    try trail.append(c.scratch, .{ .id = null, .label = root_name, .width = @min(147, @ceil(font.width(root_name)) + 16), .tip = root_tip });
+    const root_tip = if (source.hint.len > 0) source.hint else if (source.roots.len == 1) source.roots[0] else translate(.go_to_root);
+    const root_font = c.font(if (self.dir == null and self.len == 0) .strong else .ui, 12.2);
+    try trail.append(c.scratch, .{ .id = null, .label = root_name, .width = @min(147, @ceil(root_font.width(root_name)) + 2 * pad), .tip = root_tip });
 
     const home = rect(b.x, b.y, 23, b.height);
-    try c.flatTool(home, options.map(.{ .navigate = .home }), .home, c.tr("返回根目录"), false);
+    try c.flatTool(home, options.map(.{ .navigate = .home }), .home, translate(.go_to_root), false);
     const gap: f32 = 12;
     var room = b.width - home.width - 2;
     var full = gap * f(trail.items.len - 1);
@@ -182,7 +184,7 @@ fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !v
         room -= 2 * w;
         self.path_max = trail.items.len - 1;
         self.path_offset = @min(self.path_offset, self.path_max);
-        if (self.path_offset != 0) try c.flatTool(rect(right(b) - w, b.y, w, b.height), options.map(.{ .scroll_path = .later }), .right, c.tr("前进"), false);
+        if (self.path_offset != 0) try c.flatTool(rect(right(b) - w, b.y, w, b.height), options.map(.{ .scroll_path = .later }), .right, translate(.forward), false);
         x += w;
     } else {
         self.path_offset = 0;
@@ -199,7 +201,7 @@ fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !v
     if (overflow) {
         if (last + 1 < trail.items.len) {
             const start = right(home) + 2;
-            try c.flatTool(rect(start, b.y, x - start, b.height), options.map(.{ .scroll_path = .earlier }), .left, c.tr("上级目录"), false);
+            try c.flatTool(rect(start, b.y, x - start, b.height), options.map(.{ .scroll_path = .earlier }), .left, translate(.up), false);
         } else self.path_max = self.path_offset;
     }
     var highlight = c.listHighlight(@src(), .{ .radius = 5 });
@@ -211,7 +213,9 @@ fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !v
         const heat = try c.listItem(&highlight, cell, options.map(.{ .crumb = part.id }), part.tip);
         const current = i == 0 and self.len == 0;
         const ink = if (current) colors.ink else ui.mix(colors.sub, colors.ink, heat);
-        try c.fittedTitle(rect(cell.x + 6, cell.y, cell.width - 12, cell.height), part.label, 12.2, if (current) .strong else .ui, ink);
+        const font = c.font(if (current) .strong else .ui, 12.2);
+        const label = try font.fit(c.scratch, part.label, @max(0, cell.width - 2 * pad));
+        try c.text(cell, .{ .value = label, .size = 12.2, .face = if (current) .strong else .ui, .centered = true, .color = ink });
         x = right(cell);
         if (i > self.path_offset) {
             try c.icon(rect(x, b.y, gap, b.height), .right, 10, colors.dim);
@@ -219,7 +223,7 @@ fn breadcrumbs(self: *Browser, c: anytype, source: anytype, options: anytype) !v
         }
     }
     if (self.len > 0 and right(b) - x >= 85 and !overflow) {
-        try c.fittedTitle(rect(x + 7, b.y, right(b) - x - 7, b.height), c.tr("全部内容"), 11.6, .ui, colors.muted);
+        try c.fittedTitle(rect(x + 7, b.y, right(b) - x - 7, b.height), translate(.all_files), 11.6, .ui, colors.muted);
     }
     try highlight.paint();
 }
@@ -243,7 +247,7 @@ fn paintTree(self: *Browser, c: anytype, source: anytype, options: anytype) !voi
     self.tree_first = @min(self.tree_first, count -| ui.index(b.height / 23));
     var highlight = c.listHighlight(@src(), .{ .radius = 2, .gap = 0.5 });
     var y = b.y + 4 - f(self.tree_first) * 23;
-    try folder(self, c, &highlight, options, null, heading(c, source.title), y, 0, true, false, null, if (source.hint.len > 0) source.hint else heading(c, source.title));
+    try folder(self, c, &highlight, options, null, heading(source.title), y, 0, true, false, null, if (source.hint.len > 0) source.hint else heading(source.title));
     y += 23;
     cursor = 0;
     while (cursor < source.items.len) : (cursor = data.nextVisible(source.items, cursor)) {
@@ -270,7 +274,7 @@ fn folder(self: *Browser, c: anytype, highlight: *ui.ListHighlight, options: any
     const label_color = if (selected) colors.ink else colors.sub;
     if (children) {
         const expander = rect(x - 4, y, 17, 22);
-        _ = try c.hit(expander, options.map(.{ .toggle = i.? }), c.tr("展开或折叠"));
+        _ = try c.hit(expander, options.map(.{ .toggle = i.? }), translate(.expand_or_collapse));
         try c.icon(expander, if (expanded) .down else .right, 11, label_color);
     }
     try c.icon(rect(x + 14, y, 17, 22), if (selected) .folder_open else .folder, 16, c.list.theme.iconColor(.folder));
@@ -317,7 +321,7 @@ fn paintEntries(self: *Browser, c: anytype, source: anytype, options: anytype) !
         if (y >= bottom(b)) break;
         const r = rect(b.x + 6 + f(at % cols) * cell_w, y, cell_w - 5, stride - 5);
         const item = c.clipped(r);
-        const active = self.selected == i;
+        const active = if (self.multi_select and options.selection != null) options.selection.?.contains(i) else self.selected == i;
         const is_root = source.multiple() and e.parent == null;
         const name = source.label(i);
         // Use the whole cell for the travelling backdrop so it remains visible
@@ -353,7 +357,7 @@ fn paintEntries(self: *Browser, c: anytype, source: anytype, options: anytype) !
             var children = data.Range.init(source.items, i, false);
             while (children.next(source.items) != null) n += 1;
             try item.center(label, try item.font(.ui, 12.4).fit(c.scratch, name, label.width), 12.4, colors.ink);
-            if (n > 0) try item.center(sub, try shared.count(c.scratch, n, "1 项", "{d} 项"), 10.8, if (active) colors.sub else colors.muted);
+            if (n > 0) try item.center(sub, try shared.count(c.scratch, n, .one_item, .item_count), 10.8, if (active) colors.sub else colors.muted);
         } else {
             const face = c.resolve(.card, .{ .selected = active, .hovered = heat > 0, .heat = heat });
             try ui.Surface.frameStyle(item, r, face, 4);
@@ -371,7 +375,7 @@ fn paintEntries(self: *Browser, c: anytype, source: anytype, options: anytype) !
         }
     }
     try highlight.paint();
-    if (self.total == 0) try c.center(b, if (self.len > 0) c.tr("没有匹配项") else c.tr("没有可打开的文件"), 12, colors.muted);
+    if (self.total == 0) try c.center(b, if (self.len > 0) translate(.no_matches) else translate(.no_files_to_open), 12, colors.muted);
     self.track = .{};
     self.thumb = .{};
     if (self.maxScroll() > 0) {

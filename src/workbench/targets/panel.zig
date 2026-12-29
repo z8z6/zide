@@ -1,5 +1,6 @@
 //! A single dock for catalog browsing and saved program/test configurations.
 //! The committed choice lives in the workspace manager, not the current page.
+const translate = @import("../../strings.zig").tr;
 const ui = @import("../interface.zig");
 const Layer = @import("../layers.zig").Layer;
 const Panel = @This();
@@ -50,15 +51,15 @@ pub fn paint(self: *Panel, c: ui.Canvas, b: ui.Rect, layer: *Layer, active: bool
         if (wide) try c.textButton(rect(x, y, 118, 26), op, .{ .icon = .plus, .label = label, .style = .subtle }) else try c.flatTool(rect(x, y, 26, 26), op, .plus, c.tr(label), false);
         if (tests and b.width >= 230) {
             x -= 31;
-            try c.flatTool(rect(x, y, 26, 26), launchAction(.tests, .all), .flask, c.tr("从全部用例创建"), false);
+            try c.flatTool(rect(x, y, 26, 26), launchAction(.tests, .all), .flask, translate(.create_from_all_tests), false);
         }
     }
     const w = @min(417, x - b.x - 14);
     const text = w >= 228;
     try c.segments(rect(b.x + 7, y, w, 26), &.{
-        .{ .action = .cmd(.target_programs), .icon = .crosshair, .label = if (text) c.tr("项目目标") else "", .tip = c.tr("项目目标") },
-        .{ .action = .cmd(.target_tests), .icon = .flask, .label = if (text) c.tr("测试") else "", .tip = c.tr("测试用例") },
-        .{ .action = .cmd(.target_configs), .icon = .debug, .label = if (w >= 370) c.tr("运行与调试") else if (text) c.tr("配置") else "", .tip = c.tr("运行与调试配置") },
+        .{ .action = .cmd(.target_programs), .icon = .crosshair, .label = if (text) translate(.project_targets) else "", .tip = translate(.project_targets) },
+        .{ .action = .cmd(.target_tests), .icon = .flask, .label = if (text) translate(.tests) else "", .tip = translate(.test_cases) },
+        .{ .action = .cmd(.target_configs), .icon = .debug, .label = if (w >= 370) translate(.run_and_debug) else if (text) translate(.config) else "", .tip = translate(.run_and_debug_configurations) },
     }, if (self.configuring) 2 else @as(usize, @intFromBool(tests)));
     const area = rect(b.x, b.y + 36, b.width, b.height - 36);
     if (self.configuring) try self.editor.paint(c.clipped(area), area, layer, active) else try self.browser.paint(c.clipped(area), area, layer, active);

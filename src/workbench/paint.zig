@@ -1,5 +1,6 @@
 //! Compose a frame for the main surface, detached groups and layer previews.
 //! Rendering always uses the supplied layer's style, documents and tab IDs.
+const translate = @import("../strings.zig").tr;
 const App = @import("app.zig");
 const std = @import("std");
 const Win = @import("win");
@@ -60,15 +61,17 @@ const TabLabels = struct {
                     break;
                 }
             };
-            return .{ .title = title, .tip = d.path, .icon = glyph.kind, .tint = glyph.color, .dirty = d.dirty(), .width = null };
+            return .{ .title = title, .tip = d.path, .icon = glyph.kind, .tint = glyph.color, .dirty = d.dirty(), .pinned = d.pinned, .width = null };
         }
         const def = it.definition();
-        const has_issues = it == .problems and (self.layer.problems.model.items.len > 0 or self.layer.ws.doc().index.issues.items.len > 0);
+        const problems = &self.layer.problems.model;
+        const has_issues = it == .problems and (self.layer.ws.doc().index.issues.items.len > 0 or
+            (problems.items.len > 0 and problems.current(self.layer.ws.doc())));
         return .{
             .icon = def.icon,
-            .title = ui.i18n.text(def.label),
-            .short_title = if (def.short_label) |name| ui.i18n.text(name) else null,
-            .tip = ui.i18n.text("拖到边缘分屏 · 中央浮动 · 标签栏合并"),
+            .title = translate(def.label),
+            .short_title = if (def.short_label) |name| translate(name) else null,
+            .tip = translate(.drop_on_an_edge_to_split_in_the),
             .tint = if (has_issues) self.theme.colors().red else self.theme.iconColor(def.icon),
             .width = if (ui.i18n.language() == .en) null else def.tab_width,
         };
@@ -115,7 +118,7 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
     if (b.empty()) return;
     const area = style.scope(content.clipped(b));
     switch (it) {
-        .browser => try Browser.paint(&layer.browser, area, b, &layer.ws, &app.code_colors, &layer.thumbnails, layer.panel_info.contains(.browser)),
+        .browser => try Browser.paint(layer, area, b, &app.code_colors),
         .remote => try layer.hub.paint(area, b, &app.remotes, layer.ws.remote()),
         .terminal => try layer.terminal.paint(area, b, c.interactive and app.surface.focused and app.overlay.mode == .none, Terminal.map),
         .graph => try Graph.paint(layer, area, b, app),
@@ -130,7 +133,8 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
         .targets => try layer.targets.paint(area, b, layer, app.surface.focused and app.overlay.mode == .none),
         .cache => try layer.cache.paint(area, b, app.layers.storage, &layer.ws),
         .details => try layer.inspector.details(area, b, &layer.ws),
-        .outline, .bookmarks => try layer.inspector.list(area, b, &layer.ws, it == .bookmarks),
+        .outline => try layer.inspector.outline(area, b, &layer.ws),
+        .bookmarks => try layer.inspector.bookmarks(area, b, &layer.ws),
         .output => try layer.output.paint(area, b, &layer.ws, layer.panel_info.contains(.output)),
         .problems => try layer.problems.paint(area, b, &layer.ws, &layer.output.build),
         _ => editor: {
@@ -166,7 +170,11 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
             const current = c.interactive and i == layer.ws.active;
             const v = if (current) &layer.view else &inactive;
             if (current) {
-                v.focused = app.surface.focused and app.controls.keyboard == null and app.overlay.mode == .none and !layer.browser.focused and !layer.inspector.filtering and app.preferenceFocus() == null and !Terminal.hasFocus(app) and !app.gitFocused() and !app.searchFocused();
+                const code_input = app.overlay.mode == .none or app.overlay.mode == .completion or app.overlay.mode == .language_info;
+                v.focused = app.surface.focused and app.controls.keyboard == null and code_input and
+                    !layer.browser.focused and !layer.inspector.filtering and app.preferenceFocus() == null and
+                    !Terminal.hasFocus(app) and !app.gitFocused() and !app.searchFocused() and
+                    app.buildFocused() == null and app.launchFocused() == null;
                 v.highlight = if (app.overlay.mode == .find) app.overlay.value() else "";
                 v.matching = layer.ws.matching;
             }
@@ -178,7 +186,8 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
                 .{ .session = &layer.debug_session, .values = &layer.debug_panel.inline_values }
             else
                 null;
-            try v.paint(area, doc, &doc.index, &app.code_colors, debug, blame);
+            const preedit = if (current and v.focused) app.window.ime.preview() else null;
+            try v.paint(area, doc, &doc.index, &app.code_colors, debug, blame, preedit);
             if (c.interactive) layer.language.hover.observe(&layer.language.manager, app.surface.group, v, doc, app.controls.pointer);
             if (current and (v.caret.moving() or @abs(doc.goal_y - doc.scroll_y) > 0.05)) app.surface.live_until = @max(app.surface.live_until, c.time + 0.06);
         },
@@ -321,7 +330,7 @@ pub fn redraw(app: *App, width: u32, height: u32, now: f32) !void {
         const y = ui.bottom(app.layer.frame.bounds(.title));
         const scene = c.clipped(ui.rect(b.x, y, b.width, ui.bottom(b) - y));
         if (app.deck.open) {
-            app.controls.hits.clearRetainingCapacity();
+            app.controls.modal();
             try app.chrome.titleBar(c, &app.layer.frame, app.window, null);
             try app.deck.paint(scene, &app.layers, app.layer, b, dt);
         } else try app.deck.transition(scene, b);
@@ -417,7 +426,7 @@ pub fn redraw(app: *App, width: u32, height: u32, now: f32) !void {
     updateFocusLight(app, b, now);
     const ui_ns: u64 = @intCast(start.durationTo(std.Io.Clock.awake.now(app.layer.ws.io)).toNanoseconds());
     const serial = renderer.stats.frames;
-    if (try renderer.draw(width, height, s.scale, if (app.layer.view.reduced) 0 else now, c.tone(0x101010, 0xdfe4ed), s.list.commands.items)) app.window.requestRedraw();
+    if (try s.present(width, height, if (app.layer.view.reduced) 0 else now, c.tone(0x101010, 0xdfe4ed))) app.window.requestRedraw();
     if (s.group == null and renderer.stats.frames != serial) {
         if (captured) |layer| {
             layer.preview_aspect = b.width / @max(1, b.height);

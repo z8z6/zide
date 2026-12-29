@@ -1,5 +1,6 @@
 //! The status bar stays live while the detachable panel can hold an immutable
 //! snapshot for inspection. Frame counters are strictly for the main presenter.
+const translate = @import("../messages.zig").tr;
 const shared = @import("../i18n.zig").shared;
 const std = @import("std");
 const Win = @import("win");
@@ -125,16 +126,16 @@ pub fn paint(self: *Monitor, canvas: anytype, b: Rect, actions: Actions(@TypeOf(
     try c.toolbarSurface(header, 0);
     const paused = self.held != null;
     try c.fill(rect(b.x + 13, y + 12, 6, 6), if (paused) colors.gold else colors.success, 3);
-    const state = if (paused) c.tr("已暂停") else c.tr("实时");
+    const state = if (paused) translate(.paused) else translate(.live);
     try c.strong(rect(b.x + 25, y, 52, 31), state, 11.9, colors.ink);
     if (b.width >= 380) {
         try c.vline(b.x + 78, y + 8, 15, colors.edge);
-        try c.label(rect(b.x + 92, y, b.width - 169, 31), try c.formatText(shared.message("主窗口    {d} × {d}      /      {d} 个窗口"), .{ data.resolution[0], data.resolution[1], data.windows }), 11.6, colors.sub);
+        try c.label(rect(b.x + 92, y, b.width - 169, 31), try c.formatText(shared.message(.main_windows), .{ data.resolution[0], data.resolution[1], data.windows }), 11.6, colors.sub);
     }
     if (b.width > 505) try c.label(rect(b.x + 336, y, 83, 31), data.present_mode, 11.6, colors.sub);
     if (b.width > 808) try c.label(rect(b.x + 421, y, b.width - 503, 31), self.gpu_name, 11.6, colors.muted);
-    try c.flatTool(rect(right(b) - 62, y + 3, 26, 25), actions.pause, if (paused) .play else .pause, if (paused) c.tr("继续更新") else c.tr("暂停以查看数据"), paused);
-    try c.flatTool(rect(right(b) - 33, y + 3, 26, 25), actions.reset, .refresh, c.tr("清除曲线历史"), false);
+    try c.flatTool(rect(right(b) - 62, y + 3, 26, 25), actions.pause, if (paused) .play else .pause, if (paused) translate(.resume_label) else translate(.pause_updates), paused);
+    try c.flatTool(rect(right(b) - 33, y + 3, 26, 25), actions.reset, .refresh, translate(.clear_history), false);
     const body = rect(b.x, y + 31, b.width, b.height - 31);
     const columns: usize = if (b.width >= 786) 3 else if (b.width >= 510) 2 else 1;
     const rows: usize = if (columns == 3) 1 else if (columns == 2) 2 else 3;
@@ -164,12 +165,12 @@ fn breakdown(self: *const Monitor, c: anytype, data: *const Data, b: Rect) !void
     const s = data.summary;
     const info = data.process.latest();
     const rows = [_]struct { []const u8, []const u8, Color }{
-        .{ c.tr("进程 CPU"), if (info.cpu_percent) |pc| try c.format("{d:.1}%", .{pc}) else "—", colors.ink },
-        .{ c.tr("UI 构建"), if (s.samples > 0) try c.format("{d:.2} ms", .{s.ui_ms}) else "—", colors.sky },
-        .{ c.tr("GPU 渲染"), if (s.gpu_ms) |ms| try c.format("{d:.2} ms", .{ms}) else if (self.gpu_available) "—" else c.tr("不可用"), colors.gold },
-        .{ c.tr("绘制调用"), try c.format("{d}", .{frame.calls}), colors.ink },
-        .{ c.tr("绘制指令"), try c.format("{d}", .{frame.commands}), colors.ink },
-        .{ c.tr("批处理实例"), try c.format("{d}", .{frame.instances}), colors.ink },
+        .{ translate(.process_cpu), if (info.cpu_percent) |pc| try c.format("{d:.1}%", .{pc}) else "—", colors.ink },
+        .{ translate(.ui_build), if (s.samples > 0) try c.format("{d:.2} ms", .{s.ui_ms}) else "—", colors.sky },
+        .{ translate(.gpu_render), if (s.gpu_ms) |ms| try c.format("{d:.2} ms", .{ms}) else if (self.gpu_available) "—" else translate(.n_a), colors.gold },
+        .{ translate(.draw_calls), try c.format("{d}", .{frame.calls}), colors.ink },
+        .{ translate(.commands), try c.format("{d}", .{frame.commands}), colors.ink },
+        .{ translate(.instances), try c.format("{d}", .{frame.instances}), colors.ink },
     };
     const step = @min(29, (b.height - 14) / 6);
     var y = b.y + 7;
@@ -192,7 +193,7 @@ fn chart(c: anytype, data: *const Data, b: Rect, memory: bool) !void {
     const chart_box = rect(x, b.y + 35, width, chart_h);
     const n = if (memory) data.process.len else @min(data.frames.samples.len, @min(180, ui.index(chart_box.width)));
     const area = chart_box.inset(3);
-    const caption = if (memory) c.tr("内存 · 工作集") else c.tr("主窗口 · 帧间隔");
+    const caption = if (memory) translate(.memory_working_set) else translate(.main_frame_time);
     try c.strong(rect(x, b.y + 2, width - 102, 31), caption, 12, colors.sub);
     try alignRight(c, rect(x + width - 110, b.y + 2, 110, 31), if (memory) try memoryValue(c, latest.working_set) else try fpsText(c, s), col);
     try c.paintStyle(chart_box, c.style(.chart), 0);
@@ -231,7 +232,7 @@ fn chart(c: anytype, data: *const Data, b: Rect, memory: bool) !void {
         const label = if (memory) blk: {
             const point = data.process.at(idx);
             break :blk try c.format("−{d:.1}s   {s}", .{ f(latest.time_ms - point.time_ms) / 1000, try memoryValue(c, point.working_set) });
-        } else try c.formatText(shared.message("−{d} 帧   {d:.2} ms"), .{ n - 1 - idx, values[idx] * peak });
+        } else try c.formatText(shared.message(.f_ms), .{ n - 1 - idx, values[idx] * peak });
         const tip = rect(std.math.clamp(px + 9, area.x, @max(area.x, right(area) - 150)), area.y + 3, @min(150, area.width), 21);
         try c.coat(tip, c.tone(0x303030, 0xffffff), 2, 0.5);
         try c.center(tip, label, 11.5, colors.ink);
@@ -240,12 +241,12 @@ fn chart(c: anytype, data: *const Data, b: Rect, memory: bool) !void {
         try c.label(rect(area.x + 4, area.y, 84, 18), limit, 10.4, colors.muted);
     }
     const y = bottom(chart_box) + 2;
-    const first = if (memory) try c.formatText(shared.message("专用提交   {s}"), .{try memoryValue(c, latest.private_commit)}) else try c.formatText(shared.message("平均   {d:.2} ms"), .{s.frame_ms});
-    const second = if (memory) try c.formatText(shared.message("峰值工作集   {s}"), .{try memoryValue(c, latest.peak_working_set)}) else try c.format("P95   {d:.2} ms", .{s.p95_ms});
+    const first = if (memory) try c.formatText(shared.message(.private), .{try memoryValue(c, latest.private_commit)}) else try c.formatText(shared.message(.avg_ms), .{s.frame_ms});
+    const second = if (memory) try c.formatText(shared.message(.peak_working_set), .{try memoryValue(c, latest.peak_working_set)}) else try c.format("P95   {d:.2} ms", .{s.p95_ms});
     const stack = width < 264;
     try c.label(rect(x, y, width, 21), first, 11.4, if (memory) c.tone(0xbe9bff, 0x7644ae) else colors.sub);
     try c.text(rect(x, if (stack) y + 18 else y, width, 21), .{ .value = second, .right = !stack, .size = 11.4, .color = colors.sub });
-    if (!stack) try c.label(rect(x, y + 19, width, 19), if (memory) try c.formatText(shared.message("进程    ·    {d} 次采样"), .{n}) else try c.formatText(shared.message("最近 {d} 帧"), .{n}), 10.9, colors.muted);
+    if (!stack) try c.label(rect(x, y + 19, width, 19), if (memory) try c.formatText(shared.message(.process_samples), .{n}) else try c.formatText(shared.message(.last_frames), .{n}), 10.9, colors.muted);
 }
 
 /// Compact, always-live process readout for the resting title bar. The
@@ -270,7 +271,7 @@ pub fn strip(self: *const Monitor, c: anytype, r: Rect, remote: ?*const metrics.
     const graph_w = @round(@min(target, @max(0, r.width - 128)) * c.scale) / c.scale;
     const y = ui.cy(r);
     const x = r.x;
-    try c.label(rect(x, y - 11, 32, 22), if (remote != null) source_label else c.tr("内存"), 11.8, ui.alpha(if (remote != null) colors.aqua else colors.muted, opacity));
+    try c.label(rect(x, y - 11, 32, 22), if (remote != null) source_label else translate(.ram), 11.8, ui.alpha(if (remote != null) colors.aqua else colors.muted, opacity));
     const plot = rect(x + 36, y - 9, graph_w, 18);
     try trace(samples, c, plot, true, ui.alpha(c.tone(0x56d4ba, 0x007264), opacity));
     try c.code(rect(right(plot) + 11, y - 11, 80, 22), mem, 12.1, ui.alpha(colors.ink, opacity));

@@ -122,6 +122,7 @@ fn createWinModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     module.addImport("wasapi", wasapi.createModule());
     module.linkSystemLibrary("ole32", .{});
     module.linkSystemLibrary("user32", .{});
+    module.linkSystemLibrary("imm32", .{});
     module.linkSystemLibrary("gdi32", .{});
     module.linkSystemLibrary("dwmapi", .{});
     module.linkSystemLibrary("kernel32", .{});

@@ -1,6 +1,7 @@
 //! Non-activating, independently presented notifications. Keep at most three
 //! visible above the bottom-right of the owner. Keep this value at a stable
 //! address until deinit. Messages are copied on push.
+const translate = @import("../messages.zig").tr;
 const std = @import("std");
 const win = @import("win");
 const api = win.api;
@@ -150,7 +151,7 @@ pub fn Toasts(comptime Desktop: type) type {
                 if (fresh) {
                     if (self.popup) |old| old.destroy(desk.allocator);
                     self.popup = null;
-                    const caption = parent.window_title orelse i18n.wide(i18n.shared.message("通知"));
+                    const caption = parent.window_title orelse i18n.wide(i18n.shared.message(.notifications));
                     const p = try desk.createPopup(options.modal_owner orelse desk.main.window, .notification, caption, box);
                     self.popup = p;
                     self.bounds = box;
@@ -227,12 +228,12 @@ pub fn Toasts(comptime Desktop: type) type {
                 try c.fill(rect(13, 11, 23, 23), ui.alpha(accent, 0.12), 6);
                 try c.icon(rect(13, 11, 23, 23), if (self.message.?.failed) .error_circle else .bell, 15, accent);
                 if (self.message.?.failed) {
-                    const hot = try c.hit(b, .copy_message, c.tr("点击复制"));
+                    const hot = try c.hit(b, .copy_message, translate(.click_to_copy));
                     try c.icon(rect(b.width - 65, 8, 25, 24), if (self.copy_result == true) .check_circle else .copy, 14, ui.mix(colors.sub, colors.ink, hot));
                 }
-                const title_text = if (self.copy_result == false) c.tr("复制失败") else if (self.message.?.failed) c.tr("错误") else c.tr(self.title);
+                const title_text = if (self.copy_result == false) translate(.copy_failed) else if (self.message.?.failed) translate(.error_label) else c.tr(self.title);
                 try c.strong(rect(45, 9, b.width - 116, 24), title_text, 13, if (self.message.?.failed) accent else colors.ink);
-                try c.flatTool(rect(b.width - 34, 8, 25, 24), .close, .close, c.tr("关闭通知"), false);
+                try c.flatTool(rect(b.width - 34, 8, 25, 24), .close, .close, translate(.dismiss_notification), false);
                 var lines: [6][]const u8 = undefined;
                 const count = Popup.wrap(self.message.?.text(), b.width - 65, 12.7, &lines);
                 for (lines[0..count], 0..) |line, i| {

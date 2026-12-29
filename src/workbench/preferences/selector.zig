@@ -1,5 +1,6 @@
 //! Adapter between persisted workbench values and the UI library's Choice.
 //! Labels have static storage. An open menu never borrows a frame allocator.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Choice = @import("zide_ui").components.Choice;
@@ -77,8 +78,8 @@ pub fn paint(self: *Select, c: ui.Canvas, r: ui.Rect, app: *const App, field: Fi
     if (expanded) self.anchor = r.intersect(c.clip);
     const control = field.model(app);
     const tip = switch (field) {
-        .editor_font => if (control.selected == 0) c.tr("优先使用 Cascadia Mono") else "",
-        .ui_font => if (control.selected == 0) c.tr("Segoe UI 与中文回退字体") else "",
+        .editor_font => if (control.selected == 0) translate(.prefer_cascadia_mono) else "",
+        .ui_font => if (control.selected == 0) translate(.segoe_ui_with_cjk_fallback) else "",
         else => "",
     };
     try control.paintSelect(c, r, try c.state(r, .{ .setting_select = field }, tip), expanded);

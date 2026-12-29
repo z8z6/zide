@@ -1,6 +1,7 @@
 //! A reusable shortcut recorder. The host supplies the current and default
 //! values and decides whether a candidate conflicts with another command.
 //! No window handles, hotkey registration or application state are retained.
+const translate = @import("../messages.zig").tr;
 const std = @import("std");
 const ui = @import("controls.zig");
 const rect = ui.rect;
@@ -187,11 +188,11 @@ pub fn paint(self: *const Recorder, canvas: anytype, bounds: ui.Rect, value: Cho
     const buttons = bounds.width >= 130;
     const box = rect(bounds.x, bounds.y, bounds.width - @as(f32, if (buttons) 56 else 0), bounds.height);
     const problem: ?[]const u8 = if (self.issue) |why| switch (why) {
-        .unsupported => c.tr("不支持此按键"),
-        .reserved => c.tr("此组合不可用，换一个试试"),
-        .conflict => try c.formatText(@import("../i18n.zig").shared.message("已由「{s}」使用"), .{conflict orelse ""}),
+        .unsupported => translate(.unsupported_key),
+        .reserved => translate(.unavailable_try_another_key),
+        .conflict => try c.formatText(@import("../i18n.zig").shared.message(.in_use_by), .{conflict orelse ""}),
     } else null;
-    const hint = problem orelse if (self.recording) c.tr("Esc 取消，退格键清除") else c.tr("点击录入快捷键");
+    const hint = problem orelse if (self.recording) translate(.esc_to_cancel_backspace_to_clear) else translate(.click_to_record_a_shortcut);
     const interaction = try c.state(box, actions.record, hint);
     const heat = interaction.heat orelse 0;
     // The whole slot stays clickable, but only the individual keys have
@@ -200,9 +201,9 @@ pub fn paint(self: *const Recorder, canvas: anytype, bounds: ui.Rect, value: Cho
     if (problem) |msg| {
         try inner.fittedTitle(box.inset(5), msg, 11.8, .ui, colors.red);
     } else if (self.recording and !self.held.control and !self.held.shift and !self.held.alt) {
-        try inner.center(box, c.tr("请按下组合键…"), 12, colors.ink);
+        try inner.center(box, translate(.press_a_shortcut), 12, colors.ink);
     } else if (!self.recording and value.key == 0) {
-        try inner.center(box, c.tr("未绑定"), 12, ui.mix(colors.muted, colors.ink, heat));
+        try inner.center(box, translate(.unassigned), 12, ui.mix(colors.muted, colors.ink, heat));
     } else {
         const chord = if (self.recording) self.held else value;
         const labels = [_][]const u8{
@@ -231,18 +232,18 @@ pub fn paint(self: *const Recorder, canvas: anytype, bounds: ui.Rect, value: Cho
             }
         } else {
             var buf: Chord.Buffer = undefined;
-            const label = if (self.recording) c.tr("请按下组合键…") else value.caption(&buf);
+            const label = if (self.recording) translate(.press_a_shortcut) else value.caption(&buf);
             try inner.fittedTitle(box.inset(4), try c.scratch.dupe(u8, label), 11.5, .ui, colors.ink);
         }
     }
     if (buttons) {
         const clear = rect(ui.right(box) + 4, ui.cy(box) - 12, 24, 24);
         const reset = rect(ui.right(bounds) - 24, ui.cy(box) - 12, 24, 24);
-        if (value.key != 0) try c.tool(clear, actions.clear, .close, c.tr("清除快捷键"), false) else try c.icon(clear, .close, 14, colors.dim);
+        if (value.key != 0) try c.tool(clear, actions.clear, .close, translate(.clear_shortcut), false) else try c.icon(clear, .close, 14, colors.dim);
         if (!value.eql(default)) {
             var buf: Chord.Buffer = undefined;
-            const label = if (default.key == 0) c.tr("未绑定") else default.caption(&buf);
-            try c.tool(reset, actions.reset, .undo, try c.format("{s}   {s}", .{ c.tr("恢复默认快捷键"), label }), false);
+            const label = if (default.key == 0) translate(.unassigned) else default.caption(&buf);
+            try c.tool(reset, actions.reset, .undo, try c.format("{s}   {s}", .{ translate(.reset_shortcut), label }), false);
         } else try c.icon(reset, .undo, 14, colors.dim);
     }
 }

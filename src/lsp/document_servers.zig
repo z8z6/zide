@@ -19,7 +19,6 @@ pub const Providers = struct {
     document_symbols: bool = false,
     links: bool = false,
     pull_diagnostics: bool = false,
-    workspace_diagnostics: bool = false,
 
     pub fn from(caps: Value) Providers {
         const has = wire.supported;
@@ -35,7 +34,6 @@ pub const Providers = struct {
             .document_symbols = has(caps, "documentSymbolProvider"),
             .links = has(caps, "documentLinkProvider"),
             .pull_diagnostics = has(caps, "diagnosticProvider"),
-            .workspace_diagnostics = has(wire.get(caps, "diagnosticProvider") orelse .null, "workspaceDiagnostics"),
         };
     }
 };

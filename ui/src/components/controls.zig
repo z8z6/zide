@@ -1,3 +1,4 @@
+const translate = @import("../messages.zig").tr;
 const std = @import("std");
 const layout = @import("../layout.zig");
 const Draw = @import("../draw_list.zig");
@@ -109,6 +110,8 @@ pub fn Toolkit(comptime Action: type) type {
             pressed: ?Action = null,
             travel: State.Travel(Action) = .{},
             keyboard: ?Action = null,
+            /// Insertion point of the active editor in this surface's logical units.
+            text_caret: ?Rect = null,
             hover_at: f32 = 0,
             now: f32 = 0,
             tip: []const u8 = "",
@@ -129,6 +132,7 @@ pub fn Toolkit(comptime Action: type) type {
                 const held = if (std.meta.eql(self.pressed, self.hover)) self.pressed else null;
                 self.travel.update(held, now, self.reduce_motion);
                 self.hits.clearRetainingCapacity();
+                self.text_caret = null;
                 self.highlights.begin();
                 self.now = now;
                 self.tip = "";
@@ -136,6 +140,7 @@ pub fn Toolkit(comptime Action: type) type {
             pub fn modal(self: *Controls) void {
                 // Keep Tab and pointer navigation inside the frontmost overlay.
                 self.hits.clearRetainingCapacity();
+                self.text_caret = null;
             }
             pub fn hit(self: *const Controls, p: Point) ?Hit {
                 var i = self.hits.items.len;
@@ -269,9 +274,32 @@ pub fn Toolkit(comptime Action: type) type {
                 copy.clip = c.clip.intersect(r);
                 return copy;
             }
+            /// Report the insertion point even while the painted caret blinks
+            /// or eases into place. Keep it inside the visible editing area.
+            pub fn textCaret(c: Canvas, x: f32, y: f32, height: f32) void {
+                if (!c.interactive or c.clip.empty() or height <= 0) return;
+                const w = @min(1 / c.scale, c.clip.width);
+                const h = @min(height, c.clip.height);
+                c.controls.text_caret = rect(
+                    std.math.clamp(x, c.clip.x, c.clip.x + (c.clip.width - w)),
+                    std.math.clamp(y, c.clip.y, c.clip.y + (c.clip.height - h)),
+                    w,
+                    h,
+                );
+            }
             pub fn tr(_: Canvas, source: []const u8) []const u8 {
                 return i18n.text(source);
             }
+            pub fn formatBytes(c: Canvas, n: u64) ![]const u8 {
+                if (n < 1024) return c.format("{d} B", .{n});
+                var value = f(n);
+                for ([_][]const u8{ "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" }) |unit| {
+                    value /= 1024;
+                    if (value < 1024) return c.format("{d:.1} {s}", .{ value, unit });
+                }
+                unreachable;
+            }
+
             pub fn formatText(c: Canvas, comptime pattern: i18n.Message, args: anytype) ![]const u8 {
                 return i18n.format(c.scratch, pattern, args);
             }
@@ -600,9 +628,9 @@ pub fn Toolkit(comptime Action: type) type {
             /// Hosts own persistence and choose how each style maps to an action.
             pub fn renderStylePicker(c: Canvas, track: Rect, comptime map: fn (Draw.RenderStyle) Action) !void {
                 try c.segments(track, &.{
-                    .{ .action = map(.mica), .label = c.tr("云母"), .icon = .layers, .tip = c.tr("彩色云母栏和圆角按钮") },
-                    .{ .action = map(.matte), .label = c.tr("磨砂"), .icon = .grip, .tip = c.tr("细砂表面和内凹拟物按钮") },
-                    .{ .action = map(.minimal), .label = c.tr("极简"), .icon = .panel, .tip = c.tr("纯色栏和扁平控件") },
+                    .{ .action = map(.mica), .label = translate(.mica), .icon = .layers, .tip = translate(.tinted_mica_bars_and_rounded_buttons) },
+                    .{ .action = map(.matte), .label = translate(.matte), .icon = .grip, .tip = translate(.fine_grain_and_dished_buttons) },
+                    .{ .action = map(.minimal), .label = translate(.minimal), .icon = .panel, .tip = translate(.solid_bars_and_flat_controls) },
                 }, @backingInt(c.list.render_style));
             }
             pub fn tool(c: Canvas, b: Rect, a: Action, kind: Icon, tip: []const u8, active: bool) !void {
@@ -653,6 +681,28 @@ test "topmost hit, keyboard focus and hover use the same clipped controls" {
     try std.testing.expect(controls.hover == .undo);
     controls.focusNext(false);
     try std.testing.expect(controls.keyboard == .save);
+}
+
+test "only visible interactive text targets own the input caret for the current frame" {
+    const t = std.testing;
+    const Kit = Toolkit(enum { input });
+    var controls: Kit.Controls = .{ .allocator = t.allocator };
+    defer controls.deinit();
+    var list: Draw.List = .{ .allocator = t.allocator };
+    defer list.deinit();
+    const c: Kit.Canvas = .{ .list = &list, .controls = &controls, .scratch = t.allocator, .clip = rect(10, 20, 80, 30), .time = 0, .scale = 2 };
+    c.textCaret(42, 22, 16);
+    var preview = c;
+    preview.interactive = false;
+    preview.textCaret(11, 20, 12);
+    c.clipped(rect(200, 200, 10, 10)).textCaret(202, 203, 8);
+    try t.expectEqual(rect(42, 22, 0.5, 16), controls.text_caret.?);
+    controls.modal();
+    try t.expect(controls.text_caret == null);
+    c.clipped(rect(40, 25, 20, 18)).textCaret(99, -5, 14);
+    try t.expectEqual(rect(59.5, 25, 0.5, 14), controls.text_caret.?);
+    controls.begin(1);
+    try t.expect(controls.text_caret == null);
 }
 
 test "a virtual menu follows the pointer on either side of the keyboard candidate" {

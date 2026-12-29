@@ -15,6 +15,27 @@ fn entries() [5]Browser.Entry {
     };
 }
 
+test "browser multi-selection toggles items and ranges include only visible entries" {
+    var items = entries();
+    var view: Browser = .{};
+    var selection: Browser.Selection = .{};
+    defer selection.deinit(t.allocator);
+    view.enter(0);
+    _ = view.activate(&items, .{ .select = 1 }, false);
+    try selection.extend(t.allocator, &view, &items, 3, true);
+    try t.expectEqualSlices(usize, &.{ 1, 3 }, selection.ids.items);
+    try selection.extend(t.allocator, &view, &items, 1, false);
+    try t.expectEqualSlices(usize, &.{3}, selection.ids.items);
+    try t.expectEqual(3, view.selected.?);
+    try selection.extend(t.allocator, &view, &items, 3, false);
+    try t.expect(view.selected == null and !view.multi_select);
+    try selection.extend(t.allocator, &view, &items, 3, false);
+    try selection.extend(t.allocator, &view, &items, 1, true);
+    try t.expectEqualSlices(usize, &.{ 1, 3 }, selection.ids.items);
+    view.enter(1);
+    try t.expect(!view.multi_select and view.selected == null);
+}
+
 test "browser navigation is copyable, opens files via the host and rejects stale row IDs" {
     var items = entries();
     var view: Browser = .{};

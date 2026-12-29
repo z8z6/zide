@@ -101,7 +101,7 @@ fn hint(panel: *Panel, session: *Merge) ?[]const u8 {
     if (panel.notifier != null) return null;
     if (panel.problem != null) return panel.errorMessage();
     if (panel.merge_blocked) return tr("此文件在编辑器中有未保存的修改，暂不能写回", "Unsaved changes in an open editor block applying this file.");
-    if (session.issue) |issue| return Panel.mergeIssue(issue).text(@import("../../../i18n.zig").language());
+    if (session.issue) |issue| return Panel.mergeIssue(issue).get(@import("../../../i18n.zig").language());
     return null;
 }
 
@@ -260,7 +260,9 @@ fn row(s: *Merge, c: anytype, b: *const Block, index: usize, side: Merge.Side, d
         }
         if (caret) {
             const col = columns.width(text[0..@min(text.len, s.cursor.pos -| start)], 0);
-            try clip.fill(rect(x + (f(col) - f(s.column)) * s.cell, r.y + 2, 1.5, row_h - 4), p.ink, 0.5);
+            const caret_x = x + (f(col) - f(s.column)) * s.cell;
+            clip.textCaret(caret_x, r.y, row_h);
+            try clip.fill(rect(caret_x, r.y + 2, 1.5, row_h - 4), p.ink, 0.5);
         }
     }
     if (present) {

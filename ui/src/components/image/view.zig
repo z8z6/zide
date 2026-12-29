@@ -1,5 +1,6 @@
 //! The host routes input to this view. Pan uses logical points, zoom uses
 //! physical pixels per source pixel, so 100% remains 1:1 at any display DPI.
+const translate = @import("../../messages.zig").tr;
 const std = @import("std");
 const layout = @import("../../layout.zig");
 const ui = @import("../controls.zig");
@@ -125,7 +126,7 @@ pub fn paintViewer(self: *View, c: anytype, b: Rect, image: *const Image, action
     const parts = Info.split(rect(b.x, ui.bottom(bar), b.width, b.height - bar.height), if (actions.info) |info| info.open else false);
     const area = parts.body;
     try c.fill(b, c.tone(0x151517, 0xf1f2f4), 0);
-    _ = try c.hit(area, actions.canvas, c.tr("滚轮缩放 · 拖动平移 · 双击切换实际大小"));
+    _ = try c.hit(area, actions.canvas, translate(.wheel_to_zoom_drag_to_pan_double_click));
     // An inactive workspace snapshot must not move an interactive viewport.
     var snapshot = self.*;
     const view = if (c.interactive) self else &snapshot;
@@ -135,14 +136,14 @@ pub fn paintViewer(self: *View, c: anytype, b: Rect, image: *const Image, action
     try c.hline(bar.x, ui.bottom(bar) - 1, bar.width, colors.line);
     var start = bar.x + 10;
     if (actions.back) |back| {
-        try c.flatTool(rect(bar.x + 3, bar.y + 3, 24, 24), back, .left, c.tr("返回"), false);
+        try c.flatTool(rect(bar.x + 3, bar.y + 3, 24, 24), back, .left, translate(.back), false);
         start += 22;
     }
     const room = ui.right(bar) - start + 10;
     if (room < 28) return;
     var end = ui.right(bar) - 4;
     end -= 24;
-    try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.fit), .focus, c.tr("适应窗口"), view.fitting);
+    try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.fit), .focus, translate(.fit_to_window), view.fitting);
     if (room >= 70) {
         end -= 38;
         try c.textButton(rect(end, bar.y + 3, 36, 24), actions.map(.actual), .{
@@ -153,11 +154,11 @@ pub fn paintViewer(self: *View, c: anytype, b: Rect, image: *const Image, action
     }
     if (room >= (if (actions.info == null) @as(f32, 174) else 202)) {
         end -= 24;
-        try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.zoom_in), .plus, c.tr("放大"), false);
+        try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.zoom_in), .plus, translate(.zoom_in), false);
         end -= 49;
         try c.center(rect(end, bar.y, 49, 30), try c.format("{d}%", .{ui.index(view.zoom * 100 + 0.5)}), 11.5, colors.sub);
         end -= 24;
-        try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.zoom_out), .minimize, c.tr("缩小"), false);
+        try c.flatTool(rect(end, bar.y + 3, 24, 24), actions.map(.zoom_out), .minimize, translate(.zoom_out), false);
     }
     if (actions.info) |info| {
         if (end - start >= 20) try info.paint(c, rect(start - 5, bar.y + 3, 24, 24));
@@ -166,9 +167,9 @@ pub fn paintViewer(self: *View, c: anytype, b: Rect, image: *const Image, action
     if (parts.info != null or end > start + 82) {
         const size = try c.format("{d} × {d}", .{ image.source_width, image.source_height });
         const detail = if (image.width != image.source_width or image.height != image.source_height)
-            try c.format("{s}   ·   {s} {d} × {d}", .{ size, c.tr("预览"), image.width, image.height })
+            try c.format("{s}   ·   {s} {d} × {d}", .{ size, translate(.preview), image.width, image.height })
         else if (image.frame_count > 1)
-            try c.format("{s}   ·   {s} {d}", .{ size, c.tr("图像数"), image.frame_count })
+            try c.format("{s}   ·   {s} {d}", .{ size, translate(.images), image.frame_count })
         else
             size;
         if (parts.info) |r| {

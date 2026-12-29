@@ -124,7 +124,7 @@ pub fn hint(c: Canvas, field: Field) ![]const u8 {
         .lemminx => "选择 LemMinX 的独立 .jar 文件",
         .taplo => "选择 taplo.exe 用于 TOML 语言服务和命令行",
         else => if (info.command) |command|
-            return c.formatText(@import("../../strings.zig").catalog.message("运行配置或自定义命令中使用 {s}"), .{command})
+            return c.formatText(@import("../../strings.zig").catalog.message(.use_in_a_run_configuration_or_custom_command), .{command})
         else if (info.kind == .script)
             "选择语言服务的 Node.js 入口脚本"
         else

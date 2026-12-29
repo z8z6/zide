@@ -1,4 +1,6 @@
 //! Compose Zide's three status bars with the same UI library item contract.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const messages = @import("../../strings.zig").catalog;
 const Bar = @import("zide_ui").StatusBar;
 const ui = @import("../interface.zig");
@@ -26,7 +28,7 @@ pub fn paint(chrome: *Chrome, c: Canvas, layer: *Layer) !void {
 }
 
 fn describe(chrome: *Chrome, c: Canvas, layer: *Layer, it: Panels.Item) !Bar.Item {
-    var item = Bar.Item{ .icon = it.icon(), .tip = c.tr(it.label()), .active = layer.frame.dock.isActive(it) };
+    var item = Bar.Item{ .icon = it.icon(), .tip = it.label(), .active = layer.frame.dock.isActive(it) };
     switch (it) {
         .browser => {
             return item.forComponent(c, &layer.browser);
@@ -36,7 +38,7 @@ fn describe(chrome: *Chrome, c: Canvas, layer: *Layer, it: Panels.Item) !Bar.Ite
         },
         .problems => {
             const issues = layer.ws.doc().index.issues.items.len;
-            item.tip = try c.formatText(messages.message("问题   {d}"), .{issues});
+            item.tip = try c.formatText(messages.message(.problem_count), .{issues});
             if (issues == 0) item.icon = .check_circle;
             return item;
         },
@@ -58,7 +60,7 @@ fn describe(chrome: *Chrome, c: Canvas, layer: *Layer, it: Panels.Item) !Bar.Ite
         .targets => {
             if (layer.output.busy() or layer.debug_session.adapter != null) {
                 item.badge = c.colors().gold;
-                item.tip = try c.format("{s} · {s}", .{ item.tip, c.tr("正在执行…") });
+                item.tip = try c.format("{s} · {s}", .{ item.tip, translate(.executing) });
             }
             return item;
         },
@@ -89,7 +91,7 @@ fn rail(chrome: *Chrome, c: Canvas, layer: *Layer, edge: Layout.Edge) !void {
     }
     const overflow = needed - Bar.gap > bar.available();
     if (overflow or needed == 0) {
-        try bar.put(c, .end, .{ .icon = if (overflow) .more else .plus, .tip = if (overflow) c.tr("全部面板") else c.tr("配置状态栏组件") }, .cmd(if (overflow) .tabs_menu else .status_settings));
+        try bar.put(c, .end, .{ .icon = if (overflow) .more else .plus, .tip = if (overflow) translate(.all_panels) else translate(.configure_status_bar_items) }, .cmd(if (overflow) .tabs_menu else .status_settings));
     }
     // Keep workspace utilities at the bottom of either side bar.
     for (buttons) |it| {
@@ -114,7 +116,7 @@ fn footer(chrome: *Chrome, c: Canvas, layer: *Layer) !void {
     bar.highlight = &highlight;
     const bell = Bar.Item{
         .icon = .bell,
-        .tip = if (chrome.unread == 0) c.tr("通知") else try c.formatText(messages.message("通知   {d} 条未读"), .{chrome.unread}),
+        .tip = if (chrome.unread == 0) sharedText(.notifications) else try c.formatText(messages.message(.notifications_unread), .{chrome.unread}),
         .badge = if (chrome.unread != 0) c.colors().gold else null,
     };
     try bar.put(c, .end, bell, .cmd(.notifications));
@@ -134,7 +136,7 @@ fn footer(chrome: *Chrome, c: Canvas, layer: *Layer) !void {
         if (it == .performance or state.position(it) != .bottom) continue;
         if (count >= max_icons) break;
         if (count + 1 == max_icons and total > max_icons) {
-            try bar.put(c, .start, .{ .icon = .more, .tip = c.tr("全部面板") }, .cmd(.tabs_menu));
+            try bar.put(c, .start, .{ .icon = .more, .tip = translate(.all_panels) }, .cmd(.tabs_menu));
             break;
         }
         try bar.put(c, .start, try describe(chrome, c, layer, it), .{ .status = it });
@@ -143,9 +145,9 @@ fn footer(chrome: *Chrome, c: Canvas, layer: *Layer) !void {
     if (count > 0) try bar.divider(c, .start);
     const loc = doc.location();
     const position = Bar.Item{
-        .label = try c.formatText(messages.message("行 {d}    列 {d}"), .{ loc.row + 1, loc.col + 1 }),
+        .label = try c.formatText(messages.message(.ln_col), .{ loc.row + 1, loc.col + 1 }),
         .min_width = if (b.width >= 670) 110 else 90,
-        .tip = c.tr("跳转到行…"),
+        .tip = translate(.go_to_line),
     };
     const position_w = position.width(c, false);
     const reserve = min_views + monitor.width(c, false) + position_w + 28;
@@ -160,8 +162,8 @@ fn footer(chrome: *Chrome, c: Canvas, layer: *Layer) !void {
         if (layer.language.manager.forDoc(&layer.ws, doc)) |slot| {
             const label = slot.session.opts.server.label();
             const tip = switch (slot.state) {
-                .starting => c.tr("语言服务启动中…"),
-                .failed, .stopping => c.tr("语言服务已停止"),
+                .starting => translate(.starting_language_service),
+                .failed, .stopping => translate(.language_service_stopped),
                 .ready => label,
             };
             const progress = slot.session.progress.percent.load(.acquire);
@@ -222,9 +224,9 @@ fn switcher(c: Canvas, views: *const Views, bar: *const Bar) !void {
                 2 => .terminal,
                 else => .files,
             } else null,
-            .tip = try c.formatText(messages.message("{s}   Ctrl + Alt + {d}     滚轮切换 · 双击重命名"), .{ title, idx + 1 }),
+            .tip = try c.formatText(messages.message(.ctrl_alt_scroll_to_switch_double_click_to), .{ title, idx + 1 }),
         };
     }
     try c.segments(rect(area.x, area.y, width - Bar.gap, area.height), items[0..visible], views.current - first);
-    if (plus > 0) try bar.paintItem(c, rect(area.x + width, area.y, Bar.icon_width, area.height), .{ .icon = .plus, .tip = c.tr("复制为新视图") }, .cmd(.new_view));
+    if (plus > 0) try bar.paintItem(c, rect(area.x + width, area.y, Bar.icon_width, area.height), .{ .icon = .plus, .tip = translate(.duplicate_view) }, .cmd(.new_view));
 }

@@ -1,3 +1,4 @@
+const translate = @import("../../messages.zig").tr;
 const std = @import("std");
 const ui = @import("../controls.zig");
 const Hit = @import("root.zig").Hit;
@@ -234,7 +235,7 @@ pub fn paint(menu: anytype, c: anytype, origin: ui.Point, actions: anytype) !ui.
             const box = rect(b.x + 11, b.y + 10, b.width - 22, 28);
             menu.search_bounds = box;
             _ = try panel.hit(box, actions.map(.search), "");
-            _ = try panel.hit(menu.search.clearBounds(box), actions.map(.clear), c.tr("清空搜索"));
+            _ = try panel.hit(menu.search.clearBounds(box), actions.map(.clear), translate(.clear_search));
             try menu.search.paint(panel, box, .{
                 .pointer = pointer,
                 .hovered = box.contains(pointer),
@@ -243,7 +244,7 @@ pub fn paint(menu: anytype, c: anytype, origin: ui.Point, actions: anytype) !ui.
         }
         const body = c.clipped(v);
         var highlight = body.listHighlight(@src(), .{ .id = level, .radius = 3, .role = .menu_item });
-        if (lists[level].len == 0) try body.center(v, c.tr("没有匹配的选项"), 12, c.colors().muted);
+        if (lists[level].len == 0) try body.center(v, translate(.no_matching_options), 12, c.colors().muted);
         for (lists[level]) |row| {
             var item = page.items[row.index];
             item.shortcut = menu.shortcut(item);

@@ -1,5 +1,6 @@
 //! Workbench shortcuts are defined once, alongside their toolbar commands.
 //! Only overrides are persisted. Stable command names survive menu reordering.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Toolbar = @import("toolbar.zig");
@@ -72,8 +73,8 @@ pub fn tooltip(self: *const Keymap, c: ui.Canvas, hit: ui.Hit) ![]const u8 {
     };
     const label = try self.hint(c, cmd, hit.tip);
     if (cmd != .layer_overview) return label;
-    const previous = try self.hint(c, .prev_layer, c.tr("上一工作层"));
-    const next = try self.hint(c, .next_layer, c.tr("下一工作层"));
+    const previous = try self.hint(c, .prev_layer, translate(.previous_layer));
+    const next = try self.hint(c, .next_layer, translate(.next_layer));
     return c.format("{s}     {s}     {s}", .{ label, previous, next });
 }
 

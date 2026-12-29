@@ -147,6 +147,7 @@ pub const Layer = struct {
     }
 
     fn destroy(self: *Layer) void {
+        self.session.saveBookmarks(&self.ws, null) catch |err| std.log.warn("Saving bookmarks: {s}", .{@errorName(err)});
         self.blame.deinit();
         self.search_panel.deinit(self.allocator);
         self.git.deinit(self.allocator, self.ws.io);
@@ -258,6 +259,13 @@ pub fn bindSession(self: *Stack, p: *Layer) !void {
     p.arena.deinit();
     p.arena = arena;
     p.session = session;
+    // Re-keying a workspace preserves the current marks and imports any
+    // closed files already associated with the new folder combination.
+    var groups = Workspace.Bookmarks.groups(&p.ws);
+    if (groups.next() != null) p.ws.bookmarks.dirty = true;
+    session.loadBookmarks(&p.ws) catch |err| {
+        p.ws.bookmarks.issue = err;
+    };
     p.language.manager.storage = self.storage;
     p.cache.reset(p.allocator);
     p.ordinal = ordinal;

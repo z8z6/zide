@@ -113,6 +113,10 @@ form.setDisabled(volume, !form.control(sound).toggle.checked);
 
 在窗口回调中调用 `try form.handleWindow(window, event, scale)`，根据结果的 `changed`、`activated`、`committed` 和 `redraw` 更新应用。自定义输入后端可用 `dispatch` 发送按键和指针事件，用 `typeText` 发送 UTF-8 文字。在绘制回调调用 `try form.paint(canvas, bounds)`。提交前调用 `form.validate()`，校验失败时会滚动到首个错误。`form.control(name).input.value()` 返回输入框拥有的切片。标签、选项和提示字符串由调用方持有。
 
+Windows 输入法定位由 `Surface.present` 统一提交。自绘输入控件获得焦点时，每帧在裁剪后的画布调用 `canvas.textCaret(x, y, line_height)`。传入窗口内的逻辑坐标和行高，光标闪烁时也要调用。内置输入框、终端和合并编辑区已处理定位。
+
+支持行内预编辑的宿主用 `window.ime.setTarget` 标识当前文档、版本和选区。收到 `ime_begin` 后调用 `window.ime.begin()` 接管预编辑，用 `window.ime.preview()` 绘制临时文本并更新候选位置。只在 `ime_commit` 时将提交的 UTF-8 文本写入文档，取消输入不会产生撤销记录。未接管的控件继续使用系统输入法窗口。
+
 ### ToggleGroup 按钮组
 
 `UI.Slider`、`UI.Fader` 和 `UI.Knob` 都可以放进[表单](examples/gallery/forms.zig)，共享 `min`、`max`、`step`、`value` 和可选的 `readout`。`step = 0` 时连续取值。方向键逐步调整，`Page Up / Down` 调整十步，`Home / End` 跳到端点。独立使用时在按下时保存 `begin(bounds, point, shift)` 返回的手势，拖动时传给 `dragFrom`。按住 Shift 开始拖动可微调。
@@ -319,25 +323,28 @@ try view.paint(canvas, bounds, &image, .{ .checker = .dark });
 ```zig
 const UI = @import("zide_ui");
 
-const messages = UI.Catalog.init(.{
-    .{ "预览", "Preview" },
-    .{ "已保存 {s}", "Saved {s}" },
+const messages = UI.Catalog(.{
+    .zh = .{ .preview = "预览", .saved = "已保存 {s}" },
+    .en = .{ .preview = "Preview", .saved = "Saved {s}" },
 });
+const TextId = messages.TextId;
 
 pub fn configure(language: UI.Language) void {
-    UI.i18n.setCatalog(&messages);
+    UI.i18n.setCatalog(messages);
     UI.i18n.setLanguage(language);
 }
 
 pub fn draw(c: anytype, box: UI.controls.Rect, path: []const u8) !void {
-    const caption = try c.formatText(messages.message("已保存 {s}"), .{path});
+    const caption = try c.formatText(messages.message(.saved), .{path});
     try c.label(box, caption, 13, c.colors().ink);
 }
 ```
 
-- 用 `UI.i18n.language()` 读取当前语言，宿主决定如何保存设置。词表使用静态 UTF-8 字符串，应用可扩充或覆盖[组件内置词条](src/messages.zig)，调用 `UI.i18n.setCatalog(null)` 可恢复内置词表。
-- 菜单、设置、表单标题和输入提示在绘制时查词。自定义界面可调用 `c.tr("预览")` 或 `UI.i18n.text("预览")`，找不到译文时返回原文。菜单与设置用 `UI.i18n.matches` 同时检索两种语言。
-- 带参数的消息通过 `catalog.message` 选择编译期模板，Zig 检查两种语言的格式参数。路径、文件名和用户输入直接作为参数传入。使用 `history.pushLocalized` 和 `toasts.pushMessage` 可让既有通知随语言刷新。
+- `UI.Catalog` 返回一个类型。编译器从 `.zh` 的字段名生成 `TextId`，按字段名对齐其他语言，并检查缺失、多余、空字符串或 UTF-8 无效的词条。各语言文件里的字段顺序可以不同。请勿把枚举数值持久化。
+- 用 `messages.tr(.preview)` 读取当前语言的文本，用 `messages.get(.en, .preview)` 指定语言。两者均直接按枚举下标访问静态数组。`messages.matches(.preview, query)` 可以跨语言搜索。相同中文可对应多个不同含义的 ID。
+- `UI.i18n.setCatalog(messages)` 用于接收动态标题的旧组件。它们通过 `c.tr(source)` 或 `UI.i18n.text(source)` 按原文查找，先查应用，再查[组件内置词条](src/messages.zig)。遇到重复的原文取第一条，找不到时保留原文。调用 `UI.i18n.setCatalog(null)` 可撤销注册。枚举接口无需注册。
+- `UI.i18n.Message` 是 `std.EnumArray(UI.Language, []const u8)`。用 `messages.message(.saved).get(lang)` 读取指定语言的模板。各语言共用同一段原文时，用 `UI.i18n.Message.initFill(source)`。新增语言时，在 `Language` 里声明一次并补充各词表，消息和通知缓冲区会自动适配。
+- 带参数的消息通过 `messages.message(.saved)` 选择编译期模板，Zig 检查每种语言的格式参数。路径、文件名和用户输入作为参数传入。使用 `history.pushLocalized` 和 `toasts.pushMessage` 可让既有通知随语言刷新。
 - [独立示例的词表](examples/gallery/strings.zig) 仅包含示例自己的文本。示例中的[切换操作](examples/gallery/main.zig) 调用 `desk.invalidate()` 和 `toasts.invalidate()` 刷新窗口及通知。
 
 ### 主题与材质

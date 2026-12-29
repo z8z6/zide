@@ -22,6 +22,12 @@ pub const RenderStyle = enum {
 
     pub const default: RenderStyle = .matte;
 
+    // A retired preset must not invalidate the user's other preferences.
+    pub fn jsonParse(a: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!RenderStyle {
+        const name = try std.json.innerParse([]const u8, a, source, options);
+        return std.meta.stringToEnum(RenderStyle, name) orelse .default;
+    }
+
     pub fn chrome(self: RenderStyle) Material {
         return switch (self) {
             .mica => .mica_alt,

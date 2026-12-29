@@ -56,6 +56,7 @@ test {
     _ = @import("storage/config_file.zig");
     _ = @import("workbench/editor/language.zig");
     _ = @import("workbench/editor/view.zig");
+    _ = @import("workbench/editor/preedit.zig");
     _ = @import("workbench/editor/start_page.zig");
     _ = @import("workbench/editor/code_hover.zig");
     _ = @import("editor/inspection.zig");
@@ -103,9 +104,8 @@ test {
     _ = @import("workbench/layout/views.zig");
     _ = @import("editor/workspace.zig");
     _ = @import("editor/last_workspace.zig");
-    _ = @import("editor/project_problems.zig");
+    _ = @import("editor/file_problems.zig");
     _ = @import("editor/compiler_diagnostics.zig");
-    _ = @import("lsp/project_checks.zig");
     _ = @import("editor/syntax.zig");
     _ = @import("editor/colors.zig");
     _ = @import("editor/document.zig");

@@ -1,5 +1,6 @@
 //! Zide supplies the setting values and commands. The reusable panel handles
 //! search, section links, layout and scrolling without knowing about the IDE.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const UI = @import("zide_ui");
@@ -54,10 +55,10 @@ const assignments = blk: {
     for (Panels.definitions, &list) |def, *entry| {
         entry.* = .{
             .id = .{ .placement = def.item },
-            .title = def.label,
+            .title = @import("../../strings.zig").catalog.get(.zh, def.label),
             .width = 238,
             .icon = def.icon,
-            .description = def.description,
+            .description = @import("../../strings.zig").catalog.get(.zh, def.description),
             .keywords = "固定 状态栏 位置 status pin",
         };
     }
@@ -180,19 +181,20 @@ pub fn commitShortcut(self: *Settings, app: anytype, chord: Keymap.Chord) !void 
     const i = self.binding;
     self.recorder.cancel();
     if (!Keymap.allowed(chord)) {
-        app.tellText(true, UI.i18n.shared.message("此组合不可用，换一个试试"));
+        app.tellText(true, UI.i18n.shared.message(.unavailable_try_another_key));
         return self.recorder.reject(.reserved);
     }
     self.conflict = app.keymap.conflict(i, chord);
     if (self.conflict) |other| {
         const action = UI.i18n.caption(shortcuts[other].title);
-        const fmt = comptime UI.i18n.shared.message("已由「{s}」使用");
-        var zh: [256]u8 = undefined;
-        var en: [256]u8 = undefined;
-        app.tellText(true, .{
-            .zh = std.fmt.bufPrint(&zh, fmt.zh, .{action.zh}) catch action.zh,
-            .en = std.fmt.bufPrint(&en, fmt.en, .{action.en}) catch action.en,
-        });
+        const fmt = comptime UI.i18n.shared.message(.in_use_by);
+        var buffers = std.EnumArray(UI.Language, [256]u8).initUndefined();
+        var notice = UI.i18n.Message.initUndefined();
+        inline for (UI.i18n.languages) |lang| {
+            const name = action.get(lang);
+            notice.set(lang, std.fmt.bufPrint(buffers.getPtr(lang), fmt.get(lang), .{name}) catch name);
+        }
+        app.tellText(true, notice);
         return self.recorder.reject(.conflict);
     }
     var next = app.keymap;
@@ -224,15 +226,15 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
         const r = slot.control;
         switch (slot.id) {
             .theme => try area.segments(r, &.{
-                .{ .action = .cmd(.theme_dark), .label = c.tr("深色"), .icon = .moon, .tip = c.tr("切换为深色主题") },
-                .{ .action = .cmd(.theme_light), .label = c.tr("浅色"), .icon = .sun, .tip = c.tr("切换为浅色主题") },
+                .{ .action = .cmd(.theme_dark), .label = translate(.dark), .icon = .moon, .tip = translate(.switch_to_dark_theme) },
+                .{ .action = .cmd(.theme_light), .label = translate(.light), .icon = .sun, .tip = translate(.switch_to_light_theme) },
             }, @intFromBool(c.list.theme == .light)),
             .render_style => try area.renderStylePicker(r, ui.Action.renderStyle),
             .light_mode => try area.segments(r, &.{
-                .{ .action = .{ .light_mode = .off }, .label = c.tr("关闭") },
-                .{ .action = .{ .light_mode = .fixed }, .label = @import("../../strings.zig").fixed_light.text(UI.i18n.language()) },
-                .{ .action = .{ .light_mode = .dynamic }, .label = c.tr("动态") },
-                .{ .action = .{ .light_mode = .focus }, .label = c.tr("焦点随动") },
+                .{ .action = .{ .light_mode = .off }, .label = translate(.off) },
+                .{ .action = .{ .light_mode = .fixed }, .label = translate(.fixed_light) },
+                .{ .action = .{ .light_mode = .dynamic }, .label = translate(.dynamic) },
+                .{ .action = .{ .light_mode = .focus }, .label = translate(.follow_focus) },
             }, @backingInt(app.light_mode)),
             .language => try area.segments(r, &.{
                 .{ .action = .cmd(.language_zh), .label = "简体中文" },
@@ -242,9 +244,9 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
             .ui_size => try self.selector.paint(area, r, app, .ui_size),
             .editor_font => try self.selector.paint(area, r, app, .editor_font),
             .toolbar_search => try area.segments(r, &.{
-                .{ .action = .cmd(.menu_search_auto), .label = c.tr("自动") },
-                .{ .action = .cmd(.menu_search_on), .label = c.tr("显示") },
-                .{ .action = .cmd(.menu_search_off), .label = c.tr("隐藏") },
+                .{ .action = .cmd(.menu_search_auto), .label = translate(.auto) },
+                .{ .action = .cmd(.menu_search_on), .label = translate(.show) },
+                .{ .action = .cmd(.menu_search_off), .label = translate(.hide) },
             }, @backingInt(app.menu_search)),
             .shortcut => |i| {
                 // The recording stays live after a rejected chord. The
@@ -259,9 +261,9 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
             },
             .size => try self.fontRow(area, r, view),
             .save_mode => try area.segments(r, &.{
-                .{ .action = .{ .editor_option = .{ .save = .off } }, .label = c.tr("关闭") },
-                .{ .action = .{ .editor_option = .{ .save = .after_delay } }, .label = c.tr("延迟") },
-                .{ .action = .{ .editor_option = .{ .save = .focus_lost } }, .label = c.tr("失焦") },
+                .{ .action = .{ .editor_option = .{ .save = .off } }, .label = translate(.off) },
+                .{ .action = .{ .editor_option = .{ .save = .after_delay } }, .label = translate(.delay) },
+                .{ .action = .{ .editor_option = .{ .save = .focus_lost } }, .label = translate(.focus_loss) },
             }, @backingInt(options.auto_save)),
             .remote_save => {
                 self.remote_save_switch.checked = options.remote_save;
@@ -285,15 +287,15 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
                 try area.toggle(r, .{ .editor_option = .line_blame }, &self.blame_switch);
             },
             .wrap => try area.segments(r, &.{
-                .{ .action = .{ .editor_option = .{ .wrap = .off } }, .label = c.tr("关闭") },
-                .{ .action = .{ .editor_option = .{ .wrap = .viewport } }, .label = c.tr("窗口") },
-                .{ .action = .{ .editor_option = .{ .wrap = .column } }, .label = c.tr("指定列") },
+                .{ .action = .{ .editor_option = .{ .wrap = .off } }, .label = translate(.off) },
+                .{ .action = .{ .editor_option = .{ .wrap = .viewport } }, .label = translate(.window) },
+                .{ .action = .{ .editor_option = .{ .wrap = .column } }, .label = translate(.column) },
             }, @backingInt(options.wrap)),
             .wrap_column => try self.selector.paint(area, r, app, .wrap_column),
             .tab_rows => {
                 var items: [Options.rows.len]ui.Canvas.Segment = undefined;
                 for (&items, Options.rows) |*item, count| {
-                    item.* = .{ .action = .{ .editor_option = .{ .rows = count } }, .label = if (count == 1) c.tr("单行") else try c.formatText(@import("../../strings.zig").catalog.message("{d} 行"), .{count}) };
+                    item.* = .{ .action = .{ .editor_option = .{ .rows = count } }, .label = if (count == 1) translate(.single) else try c.formatText(@import("../../strings.zig").catalog.message(.row_count), .{count}) };
                 }
                 try area.segments(r, &items, options.rowLimit() - 1);
             },
@@ -316,7 +318,7 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
             },
             .placement => |item| {
                 var choices: [4]ui.Canvas.Segment = undefined;
-                for (&choices, [_][]const u8{ c.tr("无"), c.tr("底部"), c.tr("左侧"), c.tr("右侧") }, 0..) |*choice, label, i| {
+                for (&choices, [_][]const u8{ translate(.none), translate(.bottom), translate(.left), translate(.right) }, 0..) |*choice, label, i| {
                     choice.* = .{
                         .action = .{ .placement = .{ .item = item, .place = @fromBackingInt(@intCast(i)) } },
                         .label = label,
@@ -324,14 +326,14 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
                 }
                 try area.segments(r, &choices, @backingInt(layer.frame.status.position(item)));
             },
-            .save => try area.textButton(r, .cmd(.layout_save), .{ .label = c.tr("保存布局"), .icon = .save }),
-            .servers => try area.textButton(r, .cmd(.remote_servers), .{ .label = c.tr("管理连接"), .icon = .server }),
-            .proxies => try area.textButton(r, .cmd(.remote_proxies), .{ .label = c.tr("管理代理"), .icon = .branch }),
-            .code_colors => try area.textButton(r, .cmd(.code_colors), .{ .label = c.tr("代码配色"), .icon = .palette }),
-            .language_paths => try area.textButton(r, .cmd(.language_paths), .{ .label = c.tr("语言配置"), .icon = .code }),
-            .format_settings => try area.textButton(r, .cmd(.format_settings), .{ .label = c.tr("全局配置"), .icon = .settings }),
-            .cache => try area.textButton(r, .cmd(.cache), .{ .label = c.tr("查看占用"), .icon = .database }),
-            .data_path => try area.textButton(r, .cmd(.cache_change), .{ .label = c.tr("更改目录"), .icon = .folder }),
+            .save => try area.textButton(r, .cmd(.layout_save), .{ .label = translate(.save_layout), .icon = .save }),
+            .servers => try area.textButton(r, .cmd(.remote_servers), .{ .label = translate(.manage_hosts), .icon = .server }),
+            .proxies => try area.textButton(r, .cmd(.remote_proxies), .{ .label = translate(.manage_proxies), .icon = .branch }),
+            .code_colors => try area.textButton(r, .cmd(.code_colors), .{ .label = translate(.code_colors), .icon = .palette }),
+            .language_paths => try area.textButton(r, .cmd(.language_paths), .{ .label = translate(.language_settings), .icon = .code }),
+            .format_settings => try area.textButton(r, .cmd(.format_settings), .{ .label = translate(.global_settings), .icon = .settings }),
+            .cache => try area.textButton(r, .cmd(.cache), .{ .label = translate(.view_usage), .icon = .database }),
+            .data_path => try area.textButton(r, .cmd(.cache_change), .{ .label = translate(.change_folder), .icon = .folder }),
         }
     }
 }
@@ -341,16 +343,16 @@ fn fontRow(self: *Settings, c: ui.Canvas, font: ui.Rect, view: *View) !void {
     const end = ui.right(font);
     const buttons: f32 = if (font.width >= 180) 26 else 0;
     if (buttons > 0) {
-        try c.tool(rect(font.x, middle - 12, 24, 24), .cmd(.smaller), .minimize, c.tr("减小字号"), false);
-        try c.tool(rect(end - 82, middle - 12, 24, 24), .cmd(.larger), .plus, c.tr("增大字号"), false);
+        try c.tool(rect(font.x, middle - 12, 24, 24), .cmd(.smaller), .minimize, translate(.decrease_editor_font_size), false);
+        try c.tool(rect(end - 82, middle - 12, 24, 24), .cmd(.larger), .plus, translate(.increase_editor_font_size), false);
     }
     const reserve: f32 = if (font.width >= 104) 58 else 0;
     self.font_track = rect(font.x + buttons, middle - 12, font.width - reserve - 2 * buttons, 24);
     self.font_slider.value = view.font_size;
-    try c.fader(self.font_track, .font_size, self.font_slider, c.tr("拖动或用方向键调整字号"));
+    try c.fader(self.font_track, .font_size, self.font_slider, translate(.drag_or_use_arrow_keys_to_adjust_size));
     if (reserve == 0) return;
     const readout = rect(end - 53, middle - 12, 53, 24);
-    const top = try c.buttonFace(readout, .cmd(.reset_font), c.tr("重置字号"), .{ .travel = 1.6 });
+    const top = try c.buttonFace(readout, .cmd(.reset_font), translate(.reset_editor_font_size), .{ .travel = 1.6 });
     try c.center(top, try c.format("{d} px", .{ui.index(view.font_size)}), 12.4, c.colors().ink);
 }
 

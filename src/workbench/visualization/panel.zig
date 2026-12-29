@@ -1,5 +1,7 @@
 //! The dock item and layout key stay stable across provider changes. The
 //! visualization itself is selected from the active document's language.
+const translate = @import("../../strings.zig").tr;
+const sharedText = @import("zide_ui").i18n.shared.tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const Modes = @import("modes.zig");
@@ -97,8 +99,8 @@ pub fn paint(layer: anytype, canvas: ui.Canvas, b: ui.Rect, app: anytype) !void 
     else blk: {
         try scene.grid(graph, region, 0, 1);
         break :blk .{
-            .title = c.tr("可视化"),
-            .empty = if (scene.doc.start_page) c.tr("未打开文件") else c.tr("该文件类型尚无可视化"),
+            .title = translate(.visualization),
+            .empty = if (scene.doc.start_page) translate(.no_file_open) else translate(.no_visualization_for_this_file_type),
         };
     };
     if (c.interactive) {
@@ -129,7 +131,7 @@ fn toolbar(c: ui.Canvas, b: ui.Rect, view: *const View, caption: Scene.Caption, 
         var selected: usize = 0;
         var size: f32 = 0;
         for (modes.options, 0..) |kind, i| {
-            const name = kind.title(c);
+            const name = kind.title();
             items[i] = .{ .action = .{ .graph_mode = kind }, .icon = kind.icon(), .tip = name };
             if (modes.active == kind) selected = i;
             size = @max(size, c.font(.ui, 12.5).width(name) + 36);
@@ -146,15 +148,15 @@ fn toolbar(c: ui.Canvas, b: ui.Rect, view: *const View, caption: Scene.Caption, 
     }
     if (camera and end - left >= 28) {
         end -= 24;
-        try c.flatToolGroup(rect(end, b.y + 4, 23, 23), .cmd(.graph_reset), .crosshair, caption.reset_tip orelse c.tr("重置缩放和节点位置"), false, .search);
+        try c.flatToolGroup(rect(end, b.y + 4, 23, 23), .cmd(.graph_reset), .crosshair, caption.reset_tip orelse translate(.reset_zoom_and_node_positions), false, .search);
     }
     if (camera and end - left >= (if (caption.next or caption.previous) @as(f32, 138) else 90)) {
         end -= 25;
-        try c.flatTool(rect(end, b.y + 4, 23, 23), .cmd(.graph_in), .plus, c.tr("放大"), false);
+        try c.flatTool(rect(end, b.y + 4, 23, 23), .cmd(.graph_in), .plus, sharedText(.zoom_in), false);
         end -= 41;
         try c.center(rect(end, b.y, 41, 30), try c.format("{d}%", .{ui.index(view.zoom * 100 + 0.5)}), 11, colors.sub);
         end -= 23;
-        try c.flatTool(rect(end, b.y + 4, 23, 23), .cmd(.graph_out), .minimize, c.tr("缩小"), false);
+        try c.flatTool(rect(end, b.y + 4, 23, 23), .cmd(.graph_out), .minimize, sharedText(.zoom_out), false);
     }
     if ((caption.previous or caption.next) and end - left >= 44) {
         for ([_]bool{ false, true }) |forward| {
@@ -163,7 +165,7 @@ fn toolbar(c: ui.Canvas, b: ui.Rect, view: *const View, caption: Scene.Caption, 
             if (if (forward) caption.next else caption.previous) {
                 const tip = if (caption.step_tips) |tips|
                     if (forward) tips.next else tips.previous
-                else if (forward) c.tr("下一个函数或区域") else c.tr("上一个函数或区域");
+                else if (forward) translate(.next_function_or_region) else translate(.previous_function_or_region);
                 try c.flatTool(r, .{ .graph_step = forward }, glyph, tip, false);
             } else try c.icon(r, glyph, 14, colors.dim);
             left += 22;
@@ -172,6 +174,6 @@ fn toolbar(c: ui.Canvas, b: ui.Rect, view: *const View, caption: Scene.Caption, 
     }
     if (caption.expanded) |expanded| if (end - left >= 25) {
         end -= 25;
-        try c.flatTool(rect(end, b.y + 4, 23, 23), .{ .graph_expand = !expanded }, .inheritance, if (expanded) c.tr("只显示直接子类") else c.tr("展开全部子类"), expanded);
+        try c.flatTool(rect(end, b.y + 4, 23, 23), .{ .graph_expand = !expanded }, .inheritance, if (expanded) translate(.show_direct_subclasses_only) else translate(.expand_all_subclasses), expanded);
     };
 }

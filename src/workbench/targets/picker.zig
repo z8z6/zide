@@ -1,5 +1,6 @@
 //! Virtualized target menus with keyboard type-ahead. Retain indexes only for one
 //! catalog generation. Names always come from the current snapshot.
+const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
 const App = @import("../app.zig");
@@ -273,12 +274,12 @@ pub fn paint(self: *Picker, app: *App, c: ui.Canvas) !void {
             if (isCurrent(row, book, context, layer, o.mode)) try area.icon(rect(r.x + pad + 1, r.y, 19, r.height), .check, 13, colors.success);
             try area.icon(rect(r.x + pad + 21, r.y, 21, r.height), glyph, 15, c.list.theme.iconGroupColor(.execution));
             const detail = switch (row.kind) {
-                .profile => c.tr(if (tests) "测试配置" else "运行配置"),
+                .profile => translate(if (tests) .configurations else .run_configurations),
                 .variant => blk: {
                     const ctx = book.entries.items[row.index];
                     break :blk if (ctx.binary.len > 0) std.fs.path.basename(ctx.binary) else ctx.title;
                 },
-                .target => if (tests) c.tr("测试") else if (glyph == .application) c.tr("应用程序") else c.tr("构建"),
+                .target => if (tests) translate(.tests) else if (glyph == .application) translate(.applications) else translate(.build),
                 else => "",
             };
             const dw = @min(r.width * 0.35, c.font(.ui, 11).width(detail) + 7);

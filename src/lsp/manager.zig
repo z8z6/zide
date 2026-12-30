@@ -17,6 +17,9 @@ const HintView = @import("hint_view.zig");
 const SemanticView = @import("semantic_view.zig");
 
 test {
+    _ = @import("rename.zig");
+    _ = @import("../editor/rename.zig");
+    _ = @import("project.zig");
     _ = @import("navigation.zig");
     _ = @import("document_servers.zig");
     _ = @import("local_completions.zig");
@@ -79,13 +82,18 @@ fn findSlot(self: *Manager, ws: *Workspace, root: []const u8, service: Server) ?
     return null;
 }
 
+fn analysisRoot(ws: *Workspace, doc: *const Doc) []const u8 {
+    const len = doc.analysis_root_len orelse 0;
+    return if (len == 0) ws.languageRoot(doc) else doc.path[0..len];
+}
+
 pub fn forDoc(self: *Manager, ws: *Workspace, doc: *const Doc) ?*Slot {
     const service = serviceFor(ws, doc) orelse return null;
-    const slot = self.findSlot(ws, ws.languageRoot(doc), service) orelse return null;
+    const slot = self.findSlot(ws, analysisRoot(ws, doc), service) orelse return null;
     return if (slot.state == .stopping) null else slot;
 }
 
-fn startSlot(self: *Manager, ws: *Workspace, root: []const u8, service: Server, env: *const std.process.Environ.Map, ordinal: usize) !*Slot {
+fn startSlot(self: *Manager, ws: *Workspace, workspace: []const u8, root: []const u8, service: Server, env: *const std.process.Environ.Map, ordinal: usize) !*Slot {
     try self.slots.ensureUnusedCapacity(ws.allocator, 1);
     var tmp = std.heap.ArenaAllocator.init(ws.allocator);
     defer tmp.deinit();
@@ -93,8 +101,13 @@ fn startSlot(self: *Manager, ws: *Workspace, root: []const u8, service: Server, 
     // Eclipse forbids nesting its workspace under a source tree. Its lock is
     // exclusive, including across layers with different unsaved buffers.
     const base = if (self.storage) |storage| storage.dir(.cache) else null;
-    const cache = if (service == .jdtls and base != null) try std.fmt.allocPrint(a, "{s}\\lsp\\{x}-{x}-{d}", .{ base.?, std.hash.Wyhash.hash(0, root), std.hash.Wyhash.hash(0, ws.folders.key), ordinal }) else ws.cacheFor(root);
-    const session = try Session.start(ws.allocator, ws.io, .{ .root = root, .server = service, .inherited = env, .cache = cache, .paths = if (self.settings) |settings| settings.values else .{} });
+    const cache = if (service == .jdtls and base != null)
+        try std.fmt.allocPrint(a, "{s}\\lsp\\{x}-{x}-{d}", .{ base.?, std.hash.Wyhash.hash(0, root), std.hash.Wyhash.hash(0, ws.folders.key), ordinal })
+    else if (!ws.folders.equal(root, workspace))
+        try std.fs.path.join(a, &.{ ws.cacheFor(workspace) orelse try std.fs.path.join(a, &.{ workspace, ".zide", "cache", "lsp" }), try std.fmt.allocPrint(a, "{x}", .{std.hash.Wyhash.hash(0, root)}) })
+    else
+        ws.cacheFor(root);
+    const session = try Session.start(ws.allocator, ws.io, .{ .root = root, .workspace = workspace, .server = service, .inherited = env, .cache = cache, .paths = if (self.settings) |settings| settings.values else .{} });
     self.slots.appendAssumeCapacity(.{ .session = session });
     return &self.slots.items[self.slots.items.len - 1];
 }
@@ -114,6 +127,13 @@ fn post(session: *Session, doc: *const Doc, reason: enum { sync, save, recheck }
 /// displayed file, and only through the session that owns it.
 pub fn refreshDiagnostics(self: *Manager, ws: *Workspace, source: ?*Slot) !void {
     const doc = ws.doc();
+    // A manual refresh must pick up newly configured build directories and
+    // external changes to the compilation database mirrored at startup.
+    if (source == null and serviceFor(ws, doc) == .clangd) {
+        self.restart(ws);
+        doc.analysis_root_len = null;
+        return;
+    }
     const slot = self.forDoc(ws, doc) orelse return;
     if (slot.state != .ready or (source != null and slot != source.?)) return;
     for (self.bindings.items) |binding| {
@@ -143,10 +163,15 @@ fn flush(binding: *Binding, doc: *const Doc, now: u64, force: bool) !void {
     binding.changed_at = null;
 }
 
-fn ensure(self: *Manager, ws: *Workspace, doc: *const Doc, env: *const std.process.Environ.Map, ordinal: usize, now: u64, force: bool) !?*Session {
+fn ensure(self: *Manager, ws: *Workspace, doc: *Doc, env: *const std.process.Environ.Map, ordinal: usize, now: u64, force: bool) !?*Session {
     const service = serviceFor(ws, doc) orelse return null;
-    const root = ws.languageRoot(doc);
-    const slot = self.findSlot(ws, root, service) orelse try self.startSlot(ws, root, service, env, ordinal);
+    const workspace = ws.languageRoot(doc);
+    if (doc.analysis_root_len == null) {
+        const project = @import("project.zig").resolve(ws.io, workspace, doc.path, service);
+        doc.analysis_root_len = if (ws.folders.equal(project, workspace)) 0 else project.len;
+    }
+    const root = analysisRoot(ws, doc);
+    const slot = self.findSlot(ws, root, service) orelse try self.startSlot(ws, workspace, root, service, env, ordinal);
     if (slot.state == .stopping or slot.state == .failed or slot.session.done.isSet()) return null;
     for (self.bindings.items) |*binding| if (binding.uid == doc.uid and binding.session == slot.session and ws.folders.equal(binding.path, doc.path)) {
         try flush(binding, doc, now, force);
@@ -168,7 +193,7 @@ pub fn tick(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map,
         const s = binding.session;
         if (ws.findUid(binding.uid)) |tab| {
             const doc = &ws.tabs.items[tab];
-            if (!s.stop.isSet() and !s.done.isSet() and doc.isText() and !doc.untitled and ws.folders.equal(binding.path, doc.path) and ws.folders.equal(s.opts.root, ws.languageRoot(doc))) {
+            if (!s.stop.isSet() and !s.done.isSet() and doc.isText() and !doc.untitled and ws.folders.equal(binding.path, doc.path) and ws.folders.equal(s.opts.root, analysisRoot(ws, doc))) {
                 try flush(binding, doc, now, false);
                 i += 1;
                 continue;
@@ -181,7 +206,7 @@ pub fn tick(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map,
     i = 0;
     while (i < self.slots.items.len) {
         const slot = &self.slots.items[i];
-        if (ws.folders.index(slot.session.opts.root) == null) {
+        if (ws.folders.index(slot.session.opts.workspace orelse slot.session.opts.root) == null) {
             slot.state = .stopping;
             slot.session.shutdown();
         }
@@ -200,6 +225,13 @@ pub fn request(self: *Manager, ws: *Workspace, env: *const std.process.Environ.M
 
 pub fn submitRequest(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map, ordinal: usize, kind: Client.Action, query: []const u8, automatic: bool, formatting: @import("../format/edits.zig").Options) !void {
     const s = try self.ensure(ws, ws.doc(), env, ordinal, 0, true) orelse return error.LanguageUnavailable;
+    if (kind == .rename) {
+        for (ws.tabs.items) |*tab| {
+            if (tab == ws.doc() or !tab.dirty() or !tab.isText() or tab.untitled) continue;
+            if (serviceFor(ws, tab) != s.opts.server or !ws.folders.equal(ws.languageRoot(tab), ws.languageRoot(ws.doc()))) continue;
+            _ = try self.ensure(ws, tab, env, ordinal, 0, true);
+        }
+    }
     const doc = ws.doc();
     self.ticket += 1;
     self.automatic = automatic;
@@ -214,7 +246,7 @@ pub fn submitRequest(self: *Manager, ws: *Workspace, env: *const std.process.Env
     try s.submit(.{ .request = .{ .action = kind, .query = query, .target = target, .formatting = formatting, .matching = ws.matching } });
     if (kind == .completion) self.completing = target;
 }
-pub fn inspect(self: *Manager, ws: *Workspace, doc: *const Doc, env: *const std.process.Environ.Map, ordinal: usize, target: Client.Target) !bool {
+pub fn inspect(self: *Manager, ws: *Workspace, doc: *Doc, env: *const std.process.Environ.Map, ordinal: usize, target: Client.Target) !bool {
     const session = try self.ensure(ws, doc, env, ordinal, 0, true) orelse return false;
     try session.submit(.{ .inspect = target });
     return true;
@@ -357,6 +389,7 @@ pub fn reconfigure(self: *Manager, ws: *Workspace, server: ?Server) void {
         if (!doc.isText()) continue;
         const service = Language.detect(doc.path).server() orelse continue;
         if (server != null and service != server.?) continue;
+        doc.analysis_root_len = null;
         clearSemantic(doc);
         doc.inlay_hints.clear();
         if (doc.index.diagnostics_ready) doc.index.revision = null;
@@ -370,6 +403,8 @@ pub fn restart(self: *Manager, ws: *Workspace) void {
     if (self.forDoc(ws, ws.doc())) |slot| {
         for (ws.tabs.items) |*doc| {
             if (self.forDoc(ws, doc) == slot) {
+                doc.analysis_root_len = null;
+                if (doc.index.diagnostics_ready) doc.index.revision = null;
                 clearSemantic(doc);
                 doc.inlay_hints.clear();
             }

@@ -1,27 +1,34 @@
 //! Shared UTF-8 interface messages. Install the application's static catalog
 //! once, then change the language on the UI thread and redraw the application.
 //! Resolve captions before measuring or filtering. Never translate user content.
-//！i18n国际化语言支持，整体的设计是将每种文本固定一个key,
-//! 然后在单独的locale目录下，集中定义每种语言的翻译文本
+//！i18n国际化语言支持，整体的设计是将每种文本固定一个key, 然后在单独的locale目录下，集中定义每种语言的翻译文本
 //！所有绑定都在编译期完成，运行时使用key, 无需字符串查找
 const std = @import("std");
 
 /// 支持的语言枚举，目前只支持中文和英文
 pub const Language = enum(u8) { zh, en };
 
-pub const languages = std.enums.values(Language);
+/// 每个文本的不同语言表示，是一个数组
+pub const Message = std.EnumArray(Language, []const u8);
+
+/// 默认语言
 pub const source_language: Language = .zh;
 
-/// 每一个文本都有不同语言的表示，Message.get(lang) 返回指定语言的文本。
-pub const Message = std.EnumArray(Language, []const u8);
+
+pub const languages = std.enums.values(Language);
+
+
 
 /// Each application owns a separate TextId type. Field names in the default
 /// locale define the IDs. Other locales can declare them in any order.
 /// 翻译
 pub fn Catalog(comptime locales: anytype) type {
     @setEvalBranchQuota(8_000_000);
+
+    // 检查默认语言的目录是否存在
     const source_tag = @tagName(source_language);
     if (!@hasField(@TypeOf(locales), source_tag)) @compileError("Missing UI language: " ++ source_tag);
+
     const Source = @TypeOf(@field(locales, source_tag));
     const Id = std.meta.FieldEnum(Source);
     const ids = std.enums.values(Id);

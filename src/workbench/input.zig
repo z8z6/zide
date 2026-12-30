@@ -54,6 +54,10 @@ fn insertText(app: *App, text: []const u8) !void {
 }
 
 pub fn handle(app: *App, event: Win.Event) !void {
+    if (event == .key and event.key.virtual_key == api.VK_MENU) {
+        app.alt_preview_held = event.key.action != .release and !event.key.modifiers.control;
+        if (app.editor_options.zig_notes) app.desk.invalidate();
+    }
     const ctl = app.controls;
     if (app.deck.pending != null and event != .capture_lost) return;
 
@@ -409,6 +413,7 @@ fn wheelAt(app: *App, wheel: anytype) !void {
         .details => scroll(&app.layer.inspector.details_first, delta),
         .output => app.layer.output.wheel(if (wheel.axis == .horizontal) -delta else delta, wheel.axis == .horizontal or wheel.mouse.modifiers.shift),
         .problems => app.layer.problems.scroll.wheel(delta),
+        .refactor => app.layer.refactor.scroll.wheel(delta),
         .performance => scroll(&app.monitor.scroll, delta),
         .cache => app.layer.cache.wheel(delta),
         .code_colors => app.layer.colors_panel.wheel(p, delta),
@@ -560,6 +565,7 @@ fn down(app: *App, p: ui.Point, shift: bool, link: bool) !void {
         .pref_scroll => |area| app.preferenceScroll(area).press(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, true),
         .problems_scroll => app.layer.problems.scroll.press(p),
+        .refactor_scroll => app.layer.refactor.scroll.press(p),
         .toolbar => |hit_menu| if (hit_menu == .search) app.overlay.toolbar.place(p, shift),
         .format_setting => |op| if (op == .input) app.overlay.format_prompt.place(p, shift),
         .binary => |hit_binary| if (doc.binary) |*model| BinaryPanel.scroll(model, hit_binary, p, true),
@@ -633,6 +639,7 @@ fn drag(app: *App, p: ui.Point, a: Action, shift: bool) void {
         .pref_scroll => |area| app.preferenceScroll(area).drag(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, false),
         .problems_scroll => app.layer.problems.scroll.drag(p),
+        .refactor_scroll => app.layer.refactor.scroll.drag(p),
         .toolbar => |hit_menu| if (hit_menu == .search) app.overlay.toolbar.place(p, true),
         .format_setting => |op| if (op == .input) app.overlay.format_prompt.place(p, true),
         .terminal => |item| app.layer.terminal.drag(item, app.drag_offset, app.drag_origin, p),
@@ -772,6 +779,7 @@ fn overlayKey(app: *App, k: Win.KeyEvent) !void {
         if (code == api.VK_RETURN) return app.act(.{ .format_setting = .commit });
         return o.format_prompt.field.key(app.allocator, app.window, k);
     }
+    if (o.mode == .rename_wait) return;
     if (o.mode == .search and code == api.VK_RETURN and k.modifiers.control) return app.command(.search_panel);
     if (o.mode == .search and code == api.VK_TAB) return app.act(.{ .search_scope = @import("search/query.zig").nextScope(o.scope, shift) });
     if (o.input() and k.modifiers.control) {
@@ -814,6 +822,7 @@ fn overlayKey(app: *App, k: Win.KeyEvent) !void {
         api.VK_UP, api.VK_DOWN, api.VK_TAB => o.navigate(code == api.VK_UP or (code == api.VK_TAB and shift)),
         api.VK_RETURN, api.VK_F3 => {
             if (o.mode == .remote_input) return @import("remote/actions.zig").submitPrompt(app);
+            if (o.mode == .rename_symbol) return @import("editor/rename.zig").submit(app);
             if (o.mode == .rename_view) {
                 try app.layer.views.active().rename(o.value());
                 o.close();
@@ -950,7 +959,7 @@ fn keydown(app: *App, k: Win.KeyEvent) !void {
                 if (k.action == .press) try app.command(cmd);
                 return;
             },
-            .prev_view, .next_view, .prev_layer, .next_layer => {
+            .prev_view, .next_view, .prev_layer, .next_layer, .rename_symbol => {
                 if (k.virtual_key == api.VK_SPACE) app.suppress_space = true;
                 if (k.action == .press) try app.command(cmd);
                 return;

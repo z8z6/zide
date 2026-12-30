@@ -66,6 +66,7 @@ a: Allocator,
 remote: Remote,
 controller: Channel.Controller = .{},
 client: ?*Sftp = null,
+agent: ?*@import("../../remote/agent.zig") = null,
 
 pub fn provider(self: *Directory, label: []const u8) FilePicker.Provider {
     return .{
@@ -76,8 +77,15 @@ pub fn provider(self: *Directory, label: []const u8) FilePicker.Provider {
         .resolve = resolve,
         .stop = stop,
         .reset = reset,
-        .describe = describe,
+        .describe = if (self.remote.connection.profile.wsl) describeWsl else describe,
         .timeout_ms = 45000,
+    };
+}
+
+fn describeWsl(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.RemoteDisconnected, error.RemoteOffline, error.DirectoryTimeout => "WSL 无法读取目录，请检查发行版和挂载路径",
+        else => describe(err),
     };
 }
 
@@ -90,6 +98,8 @@ fn describe(err: anyerror) ?[]const u8 {
 }
 
 pub fn deinit(self: *Directory) void {
+    if (self.agent) |agent| agent.destroy();
+    self.agent = null;
     if (self.client) |s| s.destroy();
     self.client = null;
 }
@@ -110,7 +120,17 @@ fn read(ctx: *anyopaque, io: std.Io, tmp: Allocator, folder: []const u8, stopped
     const r = self.remote;
     var truncated = false;
     const rel = if (std.mem.eql(u8, r.root, folder)) "" else try wire.relative(r.root, folder);
-    if (r.index) |ws| {
+    if (r.connection.profile.wsl) {
+        var connection = r.connection;
+        connection.profile.workspace = r.root;
+        if (self.agent == null) self.agent = try @import("../../remote/agent.zig").create(self.a, io, &self.controller, connection);
+        const list = self.agent.?.browse(tmp, rel) catch |err| {
+            self.deinit();
+            return err;
+        };
+        for (list.items) |entry| try entries.append(tmp, .{ .name = entry.path, .folder = entry.folder });
+        truncated = list.truncated;
+    } else if (r.index) |ws| {
         // An Agent connection already has a snapshot. Never substitute
         // a local drive or require a separate SFTP service for it.
         var found = rel.len == 0;

@@ -43,6 +43,16 @@ fn call(self: *Agent, a: Allocator, req: proto.Request) !proto.Response {
     return reply;
 }
 
+/// List one directory without changing the project index or walking subtrees.
+pub fn browse(self: *Agent, a: Allocator, rel: []const u8) !files.Tree {
+    if (rel.len != 0) try paths.validateRelative(rel, self.windows);
+    const reply = try self.call(a, .{ .op = .browse, .path = rel });
+    const delta = reply.index orelse return error.InvalidAgentResponse;
+    if (delta.first != 0 or delta.removed != 0 or delta.insert.len > files.max_nodes) return error.InvalidAgentResponse;
+    for (delta.insert) |entry| if (!paths.component(entry.path, self.windows)) return error.InvalidAgentResponse;
+    return .{ .items = delta.insert, .truncated = delta.truncated };
+}
+
 /// The returned paths live until the next index operation.
 pub fn scan(self: *Agent, a: Allocator) !files.Tree {
     const reply = try self.call(a, .{ .op = .index });

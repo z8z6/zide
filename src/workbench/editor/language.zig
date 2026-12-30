@@ -16,6 +16,8 @@ const paths = @import("../../remote/path.zig");
 const Language = @This();
 
 manager: Manager = .{},
+eval_until: u64 = 0,
+eval_serial: u64 = 0,
 native: ?struct { task: *ZigC.Task, target: Client.Target } = null,
 relation: ?struct {
     target: Client.Target,
@@ -263,12 +265,25 @@ fn handle(app: *App, layer: *Layer, slot: *Manager.Slot, item: *Session.Result, 
     const ws = &layer.ws;
     const answer = item.data.answer;
     const target = item.data.target;
+    if (visible and app.overlay.mode == .rename_wait and target.ticket == app.overlay.rename_ticket and (answer == .rename or answer == .failure))
+        return @import("rename.zig").receive(app, target, answer);
+    if (answer == .rename) return;
     if (answer == .refresh_semantic) return manager.refreshSemantic(slot, now);
     if (answer == .semantic) {
         if (manager.applySemantic(slot, ws, item)) {
             layer.preview_theme = null;
             if (visible) app.desk.invalidate();
         }
+        return;
+    }
+    if (answer == .evaluation) {
+        if (target.ticket != self.eval_serial) return;
+        self.eval_until = now + 20;
+        const i = ws.findUid(target.uid) orelse return;
+        const doc = &ws.tabs.items[i];
+        if (doc.revision != target.revision or (manager.forDoc(ws, doc) orelse return).session != slot.session) return;
+        try doc.zig_preview.store(doc, target.offset, answer.evaluation, now);
+        if (visible and doc.zig_preview.dirty) app.desk.invalidate();
         return;
     }
     if (answer == .inspection) {
@@ -316,6 +331,7 @@ fn handle(app: *App, layer: *Layer, slot: *Manager.Slot, item: *Session.Result, 
         },
         .failure => |err| if (target.ticket == 0) {
             slot.state = .failed;
+            if (visible and app.overlay.mode == .rename_wait and manager.forDoc(ws, ws.doc()) == slot) app.overlay.close();
             if (visible) app.tell(true, "{s} 启动或运行失败 · {s}", .{ server, @errorName(err) }) else app.backgroundError(layer, err);
             return;
         },
@@ -594,11 +610,25 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
         }
     }
     if (!visible) return;
+    if (app.overlay.mode == .rename_wait and
+        (app.overlay.rename_ticket != manager.ticket or app.time() - app.overlay.opened > 125))
+    {
+        app.overlay.close();
+        app.tell(false, "重命名请求已取消", .{});
+    }
     const features = app.editor_options.hints();
     for (ws.tabs.items, 0..) |*doc, i| {
         const rows = visibleRows(layer, i, doc) orelse continue;
         try manager.requestVisible(ws, doc, app.process.environ_map, layer.ordinal, rows.first, rows.last, now, features);
+        if (now < self.eval_until or !app.editor_options.zig_notes or doc.index.lang != .zig) continue;
+        const slot = manager.forDoc(ws, doc) orelse continue;
+        if (slot.state != .ready or slot.session.opts.server != .zig_analyzer) continue;
+        const offset = doc.zig_preview.next(doc, rows.first, rows.last, now) orelse continue;
+        self.eval_serial +%= 1;
+        self.eval_until = now + 3000;
+        slot.session.submit(.{ .evaluate = .{ .uid = doc.uid, .revision = doc.revision, .offset = offset, .ticket = self.eval_serial } }) catch {};
     }
+    if (now >= self.eval_until) self.eval_until = now + 120;
     const o = &app.overlay;
     if (self.trigger) |target| if (now >= self.trigger_at) {
         self.trigger = null;

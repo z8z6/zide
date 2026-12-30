@@ -423,7 +423,10 @@ pub fn tick(app: *App, layer: *Layer) !void {
         const job = layer.output.get(tab);
         const success = try job.poll(api.GetTickCount64()) orelse continue;
         const next = if (tab == .build) mgr.after_build else null;
-        if (job.purpose == .configure and success and !job.cancelled and next == null) mgr.refresh_after_build = true;
+        if (job.purpose == .configure and success and !job.cancelled) {
+            if (next == null) mgr.refresh_after_build = true;
+            layer.language.manager.reconfigure(&layer.ws, .clangd);
+        }
         if (tab == .build) mgr.after_build = null;
         if (!job.remote) for (app.layers.items()) |other| other.cache.usage.refresh();
         if (layer == app.layer) {

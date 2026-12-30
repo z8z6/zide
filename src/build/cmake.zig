@@ -16,6 +16,8 @@ pub const Cache = struct {
     generator: Str = "",
     make_program: Str = "",
     msvc_compiler: Str = "",
+    c_compiler: Str = "",
+    cpp_compiler: Str = "",
     projects: Str = "",
     llvm: Str = "",
 
@@ -33,6 +35,8 @@ pub const Cache = struct {
             if (m.eq(key, "CMAKE_CONFIGURATION_TYPES")) result.configs = value;
             if (m.eq(key, "CMAKE_GENERATOR")) result.generator = value;
             if (m.eq(key, "CMAKE_MAKE_PROGRAM")) result.make_program = value;
+            if (m.eq(key, "CMAKE_C_COMPILER")) result.c_compiler = value;
+            if (m.eq(key, "CMAKE_CXX_COMPILER")) result.cpp_compiler = value;
             if ((m.eq(key, "CMAKE_C_COMPILER") or m.eq(key, "CMAKE_CXX_COMPILER")) and @import("msvc.zig").isDriver(value)) result.msvc_compiler = value;
             if (m.eq(key, "LLVM_ENABLE_PROJECTS")) result.projects = value;
             if (m.eq(key, "LLVM_SOURCE_DIR")) result.llvm = value;
@@ -52,10 +56,10 @@ const Model = struct {
         targets: []const struct { id: Str, name: Str, jsonFile: Str, projectIndex: usize = 0 } = &.{},
     },
 };
-fn safeName(file: Str) bool {
+pub fn safeName(file: Str) bool {
     return file.len > 5 and std.mem.endsWith(u8, file, ".json") and std.mem.findAny(u8, file, "/\\:\x00") == null;
 }
-fn readModel(a: A, io: Io, reply: Str, generated: *i128) !Model {
+pub fn readModel(a: A, io: Io, reply: Str, generated: *i128) !Model {
     var dir = try Dir.cwd().openDir(io, reply, .{ .iterate = true });
     defer dir.close(io);
     var it = dir.iterate();

@@ -29,6 +29,7 @@ const Key = union(enum) {
     remote_save,
     parameter_hints,
     type_hints,
+    zig_notes,
     ignore_case,
     line_blame,
     wrap,
@@ -101,9 +102,10 @@ pub const sections = [_]Panel.Section{
         .{ .id = .focus, .title = "专注模式", .description = "最大化或还原当前文档所在的面板组", .keywords = "focus zoom", .width = 46 },
         .{ .id = .save_mode, .title = "自动保存", .description = "停止输入一段时间后，或离开文档时保存已有文件", .keywords = "auto save autosave delay focus 失焦 延迟", .width = 246 },
         .{ .id = .delay, .title = "自动保存延迟", .description = "仅在延迟模式生效，每次修改重新计时", .keywords = "auto save autosave delay", .width = 200 },
-        .{ .id = .remote_save, .title = "远程自动保存", .description = "启用自动保存时也写入通过 SSH 打开的文件", .keywords = "remote auto save autosave ssh", .width = 46 },
+        .{ .id = .remote_save, .title = "远程自动保存", .description = "启用自动保存时也写入通过 SSH / WSL 打开的文件", .keywords = "remote auto save autosave ssh", .width = 46 },
         .{ .id = .parameter_hints, .title = "内联显示形参名", .description = "在函数调用的实参前显示语言服务提供的形参名称", .keywords = "inlay hints parameter names arguments LSP 函数调用 参数名称 形参名 内联提示", .width = 46 },
         .{ .id = .type_hints, .title = "内联显示推断类型", .description = "在代码中显示语言服务推断的类型，不修改源码", .keywords = "inlay hints inferred type hints LSP 类型推断 推断的类型 变量 返回值 自动类型 内联提示", .width = 46 },
+        .{ .id = .zig_notes, .title = @import("../../strings.zig").catalog.get(.zh, .zig_notes), .description = @import("../../strings.zig").catalog.get(.zh, .zig_notes_help), .keywords = "Zig comptime runtime type value inline 编译期 运行期 类型 值 背景 底纹", .width = 46 },
         .{ .id = .ignore_case, .title = "搜索不区分大小写", .description = "同时应用于文件内查找、全局搜索和代码补全", .keywords = "search match case insensitive ignore case filter find completion 提示 搜索 查找 大小写 代码补全", .width = 46 },
         .{ .id = .line_blame, .title = "当前行 Git 信息", .description = "在当前行末尾显示最后修改这行的作者和提交哈希", .keywords = "git blame current line author commit hash 行尾 行末 提交 作者 哈希 责任人", .width = 46 },
         .{ .id = .wrap, .title = "代码自动折行", .description = "长行按可用宽度或指定列数显示，不改动文件", .keywords = "word wrap soft wrap 换行 自动换行", .width = 246 },
@@ -115,7 +117,7 @@ pub const sections = [_]Panel.Section{
         .{ .id = .sound, .title = "操作音效", .description = "在切换、确认和提示时播放声音", .keywords = "sound audio 静音", .width = 46 },
     } },
     .{ .title = "远程开发", .icon = .server, .items = &.{
-        .{ .id = .servers, .title = "远程连接", .description = "管理 SSH 主机和远程工作区", .keywords = "remote ssh", .width = 124 },
+        .{ .id = .servers, .title = "远程连接", .description = "管理 SSH / WSL 主机和远程工作区", .keywords = "remote ssh wsl", .width = 124 },
         .{ .id = .proxies, .title = "代理", .description = "管理代理服务器和默认连接方式", .keywords = "proxy socks http", .width = 124 },
     } },
     .{ .title = "数据与缓存", .icon = .database, .items = &.{
@@ -148,6 +150,7 @@ switches: [4]UI.components.Toggle = @splat(.{}),
 remote_save_switch: UI.components.Toggle = .{},
 parameter_switch: UI.components.Toggle = .{},
 type_switch: UI.components.Toggle = .{},
+zig_switch: UI.components.Toggle = .{},
 case_switch: UI.components.Toggle = .{},
 blame_switch: UI.components.Toggle = .{},
 font_slider: UI.Fader = .{ .min = EditorSize.min, .max = EditorSize.max, .step = 1, .value = EditorSize.initial },
@@ -277,6 +280,10 @@ pub fn paint(self: *Settings, c: ui.Canvas, b: ui.Rect, layer: anytype, app: any
             .type_hints => {
                 self.type_switch.checked = options.type_hints;
                 try area.toggle(r, .{ .editor_option = .type_hints }, &self.type_switch);
+            },
+            .zig_notes => {
+                self.zig_switch.checked = options.zig_notes;
+                try area.toggle(r, .{ .editor_option = .zig_notes }, &self.zig_switch);
             },
             .ignore_case => {
                 self.case_switch.checked = options.ignore_case;

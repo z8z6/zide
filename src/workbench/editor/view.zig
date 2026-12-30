@@ -24,6 +24,7 @@ pub const DebugInfo = struct {
 };
 const Blame = @import("../../editor/blame.zig");
 const Definitions = @import("../../editor/definition_marks.zig");
+const ZigNotes = @import("../../editor/zig_notes.zig");
 
 bounds: Rect = .{},
 font_size: f32 = ui.Typography.EditorSize.initial,
@@ -36,6 +37,8 @@ cell: f32 = 8.85,
 map_width: f32 = 0,
 gutter: f32 = 68,
 local_links: bool = true,
+zig_notes: bool = false,
+alt_preview: bool = false,
 entry_hints: @import("../../editor/entry_points.zig").Hints = .{},
 link_width: f32 = 0,
 max_y: f32 = 0,
@@ -52,7 +55,8 @@ focused: bool = true,
 reduced: bool = false,
 
 const pad = 10;
-const fold_lane: f32 = 25;
+const fold_lane: f32 = 21;
+const change_lane: f32 = 9;
 const DefinitionIcon = @import("definition_icon.zig");
 const link_lane = DefinitionIcon.width;
 const scrollbar_size: f32 = 16;
@@ -142,7 +146,7 @@ fn unwrappedExtent(self: *const View, doc: *Doc) f32 {
     const widths = idx.folds.visibleWidths(idx.mini.items, idx.max_columns);
     const folded = if (widths.hidden == 0) 0 else f(widths.header) * self.cell + 6 + badgeWidth(widths.hidden);
     var widest = @max(f(widths.columns) * self.cell, folded);
-    var pending = doc.inlay_hints.active(doc.revision);
+    var pending = doc.visualHints().active(doc.revision);
     while (pending.len > 0) {
         const row = pending[0].row;
         var extra: usize = 0;
@@ -161,6 +165,8 @@ fn unwrappedExtent(self: *const View, doc: *Doc) f32 {
 
 pub fn prepare(self: *View, doc: *Doc, b: Rect, dt: f32, ui_zoom: f32, options: Options) !void {
     try doc.index.update(doc);
+    self.zig_notes = options.zig_notes and doc.index.lang == .zig;
+    doc.zig_preview.enabled = self.zig_notes;
     const idx = &doc.index;
     const old_height = self.line_height;
     self.bounds = b;
@@ -169,7 +175,7 @@ pub fn prepare(self: *View, doc: *Doc, b: Rect, dt: f32, ui_zoom: f32, options: 
     self.cell = columns.cellWidth(self.glyph_size);
     self.line_height = @round(self.font_size * 1.42) / ui_zoom;
     const digits: f32 = @floatFromInt(1 + std.math.log10_int(@max(doc.lineCount(), 1)));
-    self.gutter = @max(if (b.width < 540) @as(f32, 56) else 72, 36 + fold_lane + @ceil(digits * self.cell * 0.84));
+    self.gutter = @max(if (b.width < 540) @as(f32, 61) else 77, 36 + fold_lane + change_lane + @ceil(digits * self.cell * 0.84));
     self.link_width = if (self.local_links and !doc.untitled and (Definitions.supports(idx.lang) or self.entry_hints.program or self.entry_hints.tests)) link_lane else 0;
     self.gutter += self.link_width;
     self.map_width = scrollbar_size;
@@ -234,8 +240,22 @@ pub fn content(self: *const View) Rect {
 }
 pub fn foldColumn(self: *const View) Rect {
     const code = self.content();
-    return rect(code.x - fold_lane, code.y, fold_lane, code.height);
+    return rect(code.x - change_lane - fold_lane, code.y, fold_lane, code.height);
 }
+
+// Anchor every Git mark to the fixed edge of the editor, including wrapped
+// continuations. A deletion belongs to a source line boundary, only once.
+fn paintChange(c: Canvas, doc: *const Doc, part: Wrapping.Line, lane: Rect) !void {
+    if (part.row >= doc.git_lines.marks.len) return;
+    const mark = doc.git_lines.marks[part.row];
+    if (mark.kind != .none) {
+        const tint = if (mark.kind == .added) c.tone(0x65ba88, 0x299456) else c.tone(0x699fe6, 0x397ac4);
+        try c.fill(rect(lane.x + 2, lane.y, 3, lane.height), tint, 0);
+    }
+    if (mark.above and part.start == 0) try c.fill(rect(lane.x, lane.y, 7, 3), c.colors().red, 1);
+    if (mark.below and !part.continues) try c.fill(rect(lane.x, ui.bottom(lane) - 3, 7, 3), c.colors().red, 1);
+}
+
 pub fn popupOrigin(self: *const View, doc: *const Doc) ui.Point {
     const loc = doc.displayLocation();
     return .{ .x = self.content().x + f(loc.col) * self.cell - doc.scroll_x, .y = self.bounds.y + pad + f(loc.row + 1) * self.line_height - doc.scroll_y };
@@ -314,6 +334,84 @@ fn tokenAt(doc: *const Doc, row: usize, at: usize) ?Doc.Range {
         return .{ .start = token.start, .end = token.end };
     }
     return null;
+}
+
+test "reflection Alt previews the UI catalog's nested loops without a language server" {
+    const t = std.testing;
+    const path = "ui/src/i18n.zig";
+    const code = try std.Io.Dir.cwd().readFileAlloc(t.io, path, t.allocator, .limited(Doc.max_bytes));
+    defer t.allocator.free(code);
+    var doc = try Doc.init(t.allocator, path, code);
+    defer doc.deinit();
+    var view = View{ .zig_notes = true };
+    doc.zig_preview.enabled = true;
+    try doc.reflow(120);
+    const src = doc.text();
+    const original = try t.allocator.dupe(u8, src);
+    defer t.allocator.free(original);
+    const cases = [_]struct { expr: []const u8, contains: []const u8, example: bool }{
+        .{ .expr = "@tagName(lang)", .contains = "\"zh\" | \"en\"", .example = false },
+        .{ .expr = "@hasField(@TypeOf(locales), tag)", .contains = "true", .example = true },
+        .{ .expr = "@field(locales, tag)", .contains = "locales.zh | locales.en", .example = false },
+        .{ .expr = "@tagName(id)", .contains = "\"save\"", .example = true },
+        .{ .expr = "@hasField(@TypeOf(fields), name)", .contains = "true", .example = true },
+        .{ .expr = "@field(fields, name)", .contains = "\"保存\"", .example = true },
+        .{ .expr = "std.meta.fieldNames(@TypeOf(fields))", .contains = "\"save\", \"canvas\", \"save_game\"", .example = true },
+    };
+    for (cases) |case| {
+        const at = std.mem.find(u8, src, case.expr) orelse return error.MissingCatalogExpression;
+        const part = doc.wrapping.line(&doc, doc.wrapping.visualAt(&doc, at, false));
+        try t.expect(view.replacement(&doc, part) == null);
+        view.alt_preview = true;
+        const preview = view.replacement(&doc, part) orelse return error.MissingAltPreview;
+        try t.expectEqualStrings(case.expr, doc.line(part.row)[preview.start..preview.end]);
+        try t.expect(std.mem.find(u8, preview.value, case.contains) != null);
+        const sample = preview.evaluation.sample.?;
+        try t.expectEqual(case.example, sample.example_line != null);
+        if (sample.example_line) |line| try t.expect(std.mem.find(u8, doc.line(line - 1), "Catalog(.{") != null);
+        var info = @import("../../editor/inspection.zig"){};
+        info.reflection(case.expr, sample.details, sample.example_line);
+        try t.expect(std.mem.find(u8, info.notes(), sample.values.items[0]) != null);
+        var buf: [128]u8 = undefined;
+        const label = preview.evaluation.fit(&buf, case.expr.len);
+        try t.expect(label.len > 0 and columns.width(label, 0) <= case.expr.len);
+        view.alt_preview = false;
+    }
+    try t.expectEqualStrings(original, doc.text());
+}
+
+test "reflection Alt preview spans soft wraps without editing source or duplicating hints" {
+    const t = std.testing;
+    const src = "const bytes = @sizeOf([100]u32);";
+    var doc = try Doc.init(t.allocator, "hint.zig", src);
+    defer doc.deinit();
+    var view = View{ .zig_notes = true, .alt_preview = true };
+    doc.zig_preview.enabled = true;
+    try doc.reflow(20);
+    const hints = [_]Inlay.Hint{.{ .position = .{ .line = 0, .character = 11 }, .kind = .type_hint, .name = ": comptime_int" }};
+    try t.expect(try view.applyHints(&doc, .at(0, false), &hints));
+    try doc.zig_preview.store(&doc, 6, "const bytes: comptime_int = 400", 0);
+    try doc.reflow(20);
+    const items = doc.visualHints().line(doc.revision, 0);
+    try t.expectEqual(1, items.len);
+    try t.expectEqualStrings("400", items[0].text());
+    var covered: usize = 0;
+    var labels: usize = 0;
+    for (0..doc.visibleLines()) |i| {
+        const part = doc.wrapping.line(&doc, i);
+        if (view.replacement(&doc, part)) |piece| {
+            covered += piece.end - piece.start;
+            if (piece.value.len != 0) labels += 1;
+        }
+    }
+    try t.expectEqual(1, labels);
+    try t.expectEqual("@sizeOf([100]u32)".len, covered);
+    view.alt_preview = false;
+    try t.expect(view.replacement(&doc, doc.wrapping.line(&doc, 1)) == null);
+    try t.expectEqualStrings(src, doc.text());
+    doc.zig_preview.enabled = false;
+    try doc.reflow(20);
+    try t.expectEqualStrings(": comptime_int", doc.visualHints().line(doc.revision, 0)[0].text());
 }
 
 test "hint pages above the viewport preserve the source anchor and smooth scroll target" {
@@ -431,8 +529,33 @@ fn paintMatches(self: *const View, c: Canvas, part: Wrapping.Line, bytes: []cons
     }
 }
 
-/// Annotation text is outside the source columns. It cannot move the caret,
-/// create soft wraps or cover the fold summary, scrollbar or minimap.
+fn paintZigNote(self: *const View, c: Canvas, edge: f32, y: f32, note: ZigNotes.Line) !f32 {
+    if (note.end > note.start or (note.in_block and note.phase == .compile)) return edge;
+    const label = switch (note.phase) {
+        .compile => translate(.zig_ct),
+        .unroll => translate(.zig_unroll),
+        else => return edge,
+    };
+    const size = std.math.clamp(self.glyph_size * 0.76, 10, 15);
+    const width = @ceil(c.font(.ui, size).width(label)) + 2;
+    const x = edge + self.cell * 1.7;
+    if (x + width > ui.right(c.clip) - 5) return edge;
+    try c.label(rect(x, y, width, self.line_height), label, size, c.tone(0xc9a36d, 0x915e20));
+    return x + width;
+}
+
+// Keep glyph and hit-test geometry unchanged while Alt is held.
+fn replacement(self: *const View, doc: *const Doc, part: Wrapping.Line) ?struct { start: usize, end: usize, value: []const u8, evaluation: @import("../../editor/zig_preview.zig").Evaluation } {
+    if (!self.alt_preview or !self.zig_notes) return null;
+    const result = doc.zig_preview.get(doc, part.row) orelse return null;
+    const base = doc.startOf(part.row);
+    if (result.start < base or result.end > base + doc.line(part.row).len or result.start >= result.end) return null;
+    const start = result.start - base;
+    const end = result.end - base;
+    if (end <= part.start or start >= part.end) return null;
+    return .{ .start = @max(part.start, start), .end = @min(part.end, end), .value = if (start >= part.start) result.value else "", .evaluation = result };
+}
+
 fn paintBlame(self: *const View, c: Canvas, end_x: f32, y: f32, line: Blame.Line) !void {
     const size = self.glyph_size * 0.83;
     const x = end_x + self.cell * 3;
@@ -489,6 +612,13 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
         if (y >= ui.bottom(b) or y + self.line_height <= b.y) continue;
         const active = cursor.row == row;
         const execution = stopped_line == row + 1;
+        const note = if (self.zig_notes) idx.zig_notes.at(doc, row) else null;
+        if (note) |info| if (info.in_block) {
+            // Stay in the text viewport, even when scrolling horizontally.
+            // Flat fills share the glyph batch with the rest of the line.
+            const wash = alpha(c.tone(0x503e24, 0xe1a54d), 0.085);
+            try c.fill(rect(code.x, y, code.width, self.line_height), wash, 0);
+        };
         if (execution) try c.fill(rect(b.x + 1, y, b.width - self.map_width - 2, self.line_height), alpha(colors.gold, 0.15), 3);
         const fold = idx.folds.at(row);
         const hint: ?FoldHint = if ((part.start == 0 or !part.continues) and fold != null and fold.?.closed) try foldHint(c, doc, idx, row, fold.?.last) else null;
@@ -510,7 +640,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
                     }
                 } else if (idx.definitions.at(row)) |symbol| try DefinitionIcon.paint(c, cell, symbol);
             }
-            const gutter = rect(b.x + bp_width, y, self.gutter - fold_lane - bp_width - links, self.line_height);
+            const gutter = rect(b.x + bp_width, y, lane.x - links - b.x - bp_width, self.line_height);
             const heat = try c.hit(gutter, .{ .gutter = row }, translate(.toggle_bookmark));
             const marked = std.mem.findScalar(usize, doc.bookmarks.items, row) != null;
             if (file_session) |session| {
@@ -547,6 +677,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
                 }
             }
         }
+        try paintChange(c, doc, part, rect(code.x - change_lane, y, change_lane, self.line_height));
         const start = doc.startOf(row);
         const bytes = doc.line(row);
         const extent = start + part.end;
@@ -575,7 +706,25 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             const width = part.beforeColumn(right) -| part.screenColumn(left);
             if (width != 0) try body.fill(rect(origin + f(part.screenColumn(left)) * self.cell, y, f(width) * self.cell, self.line_height), colors.selected, 0);
         }
-        try self.paintCode(body, doc, &palette, &runs, part, part.start, part.end, origin, y, false);
+        if (self.replacement(doc, part)) |preview| {
+            try self.paintCode(body, doc, &palette, &runs, part, part.start, preview.start, origin, y, false);
+            const left = part.screenColumn(part.columnAt(bytes, preview.start));
+            const right = part.beforeColumn(part.columnAt(bytes, preview.end));
+            const box = rect(origin + f(left) * self.cell, y, f(right -| left) * self.cell, self.line_height);
+            if (preview.value.len != 0) {
+                const tint = body.tone(0xf4c783, 0x824b08);
+                var buf: [320]u8 = undefined;
+                const cells = right -| left;
+                const fitted = preview.evaluation.fit(&buf, cells * 6 / 5);
+                const label_cells = f(@max(1, columns.width(fitted, 0)));
+                const scale = @min(@as(f32, 0.95), f(cells) / label_cells);
+                const bounds = rect(box.x, y, @min(box.width, (label_cells * scale + 0.6) * self.cell), self.line_height);
+                const heat = try body.hit(bounds, .{ .zig_detail = .{ .uid = doc.uid, .row = part.row } }, "");
+                try body.fill(bounds.inset(1), alpha(tint, 0.08 + heat * 0.09), 3);
+                try body.clipped(bounds).text(bounds, .{ .value = try body.scratch.dupe(u8, fitted), .face = .editor, .size = self.glyph_size * scale, .color = tint, .centered = true });
+            }
+            try self.paintCode(body, doc, &palette, &runs, part, preview.end, part.end, origin, y, true);
+        } else try self.paintCode(body, doc, &palette, &runs, part, part.start, part.end, origin, y, false);
         if (!part.continues) if (hint) |summary| {
             const hidden = fold.?.last - row;
             const w = badgeWidth(hidden);
@@ -590,15 +739,18 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
             }
             try body.text(label, .{ .value = try c.format("… {d}", .{hidden}), .centered = true, .size = @min(12, self.glyph_size), .color = colors.sub });
         };
-        if (!part.continues and (execution or (active and blame != null))) {
+        if (!part.continues and (note != null or execution or (active and blame != null))) {
             const edge = origin + f(part.screenColumn(part.right)) * self.cell;
             const end_x = edge + if (hint != null) 6 + badgeWidth(fold.?.last - row) else 0;
             const x = end_x + self.cell * 2;
             const room = rect(x, y, @max(0, ui.right(body.clip) - x - 4), self.line_height);
             const values = execution and try debug.?.values.paint(body, room, self.glyph_size * 0.84, debug.?.session, doc, row);
-            if (active and !values) if (blame) |cache| {
-                if (cache.get(doc, row)) |line| try self.paintBlame(body, end_x, y, line);
-            };
+            if (!values) {
+                const tail = if (note) |info| try self.paintZigNote(body, end_x, y, info) else end_x;
+                if (active) if (blame) |cache| {
+                    if (cache.get(doc, row)) |line| try self.paintBlame(body, tail, y, line);
+                };
+            }
         }
         for (idx.issues.items, 0..) |issue, i| {
             if (issue.row != row) continue;
@@ -654,6 +806,25 @@ fn paintCode(self: *const View, body: Canvas, doc: *const Doc, palette: *const S
         if (x + w < body.clip.x) continue;
         const h = @min(self.line_height - 2, self.glyph_size * 1.07);
         const badge = rect(x + self.cell * 0.12, y + (self.line_height - h) * 0.5, w - self.cell * 0.41, h);
+        if (inlay.zig_note) {
+            const note = doc.index.zig_notes.at(doc, part.row) orelse continue;
+            const result = doc.zig_preview.get(doc, part.row);
+            const is_type = if (result) |res| res.is_type else note.kind == .type_value or note.kind == .type_function;
+            const known = is_type or note.kind == .value or result != null;
+            const color = if (is_type) body.tone(0xbda4ef, 0x714197) else body.tone(0x84cabb, 0x21695e);
+            const gold = body.tone(0xe3ae60, 0x995910);
+            const tip = if (is_type) (if (note.kind == .type_function) translate(.zig_factory) else translate(.zig_type)) else if (known) try body.format("{s} · {s}", .{ translate(.zig_ct), translate(.zig_value) }) else translate(.zig_ct);
+            const heat = try body.hit(badge, .{ .zig_detail = .{ .uid = doc.uid, .row = part.row } }, tip);
+            try body.fill(badge, alpha(color, 0.09 + heat * 0.13), 3);
+            const pad_x = @min(badge.width, self.cell * 2.4);
+            const icon = rect(badge.x, y, pad_x, self.line_height);
+            if (known) try body.icon(icon, if (is_type) .cube else .variable, @min(h - 1, pad_x - 2), color);
+            if (!is_type) try body.fill(rect(if (known) ui.right(icon) - 4 else icon.x + pad_x * 0.5 - 1.5, if (known) badge.y + 2 else ui.cy(icon) - 1.5, 3, 3), gold, 1.5);
+            if (inlay.len != 0 and badge.width > pad_x) {
+                try body.clipped(badge).text(rect(badge.x + pad_x, badge.y, badge.width - pad_x, h), .{ .value = try body.scratch.dupe(u8, inlay.text()), .face = .editor, .size = self.glyph_size * 0.78, .color = color });
+            }
+            continue;
+        }
         try body.fill(badge, body.tone(0x292d33, 0xe3e8ee), 3);
         try body.text(badge, .{
             // A server reply may resize or reorder the document's cache

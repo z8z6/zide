@@ -34,7 +34,8 @@ const GlyphContext = struct {
     }
 };
 
-/// Instanced subrects in NDC and atlas UV space. Flat fills sample one white texel.
+/// A shared instance stream. Glyphs carry atlas UVs and tint. Procedural
+/// rectangles use the same two attributes for the prism axis and rotation.
 pub const Quad = extern struct {
     bounds: [4]f32,
     uv: [4]f32,
@@ -256,9 +257,29 @@ fn textRun(self: *TextCache, b: Box, bounds: Rect, text: Draw.Text) !void {
 fn build(self: *TextCache, commands: []const Draw.Command, allow_overflow: bool) !void {
     self.quads.clearRetainingCapacity();
     try self.offsets.resize(self.allocator, commands.len + 1);
+    var face: FacePaint = .{};
     for (commands, 0..) |cmd, i| {
         self.offsets.items[i] = @intCast(self.quads.items.len);
-        if (!cmd.batched()) continue;
+        if (!cmd.batched()) {
+            switch (cmd.paint) {
+                .face => face = self.projection(cmd).paint,
+                .rectangle => |r| {
+                    // Clip the original surface, including its shadow, before
+                    // projection. The fragment shader keeps the full SDF bounds.
+                    const region = switch (r.material) {
+                        .popup => cmd.bounds.inset(-40),
+                        .button_cap => cmd.bounds.inset(-3),
+                        .graph_node => cmd.bounds.inset(-16 * r.detail[1]),
+                        else => cmd.bounds,
+                    };
+                    const b = scaled(region.intersect(cmd.clip), self.scale);
+                    if (b.r > b.x and b.b > b.y)
+                        try self.quads.append(self.allocator, self.quad(b.x, b.y, b.r, b.b, face.axis, face.rotation));
+                },
+                else => {},
+            }
+            continue;
+        }
         var ink = cmd.bounds;
         if (cmd.paint == .text and cmd.paint.text.font_style.italic) {
             const overhang = cmd.paint.text.size * 0.15;
@@ -413,6 +434,39 @@ pub fn prepare(self: *TextCache, gpu: *const Vulkan.Context, commands: []const D
 }
 
 pub const FacePaint = @import("shaders/parameters.zig").Face;
+
+/// Non-batched rectangles have a single instance unless clipped away.
+pub fn controlInstance(self: *const TextCache, index: usize) ?u32 {
+    const first = self.offsets.items[index];
+    if (first == self.offsets.items[index + 1]) return null;
+    std.debug.assert(self.offsets.items[index + 1] == first + 1);
+    return first;
+}
+
+pub fn projection(self: *const TextCache, cmd: Draw.Command) Projection {
+    const flat = Projection{ .clip = .{ .extent = self.extent } };
+    const turn = cmd.paint.face orelse return flat;
+    const clip = pixelScissor(cmd.clip, self.scale, self.extent) orelse return flat;
+    return .project(clip, self.extent, turn);
+}
+
+pub fn pixelScissor(r: Rect, scale: f32, extent: vk.VkExtent2D) ?vk.VkRect2D {
+    const b = scaled(r, scale);
+    const width: f32 = @floatFromInt(extent.width);
+    const height: f32 = @floatFromInt(extent.height);
+    const left: i32 = @intFromFloat(std.math.clamp(b.x, 0, width));
+    const top: i32 = @intFromFloat(std.math.clamp(b.y, 0, height));
+    const right: i32 = @intFromFloat(std.math.clamp(b.r, 0, width));
+    const bottom: i32 = @intFromFloat(std.math.clamp(b.b, 0, height));
+    if (left >= right or top >= bottom) return null;
+    return .{ .offset = .{ .x = left, .y = top }, .extent = .{ .width = @intCast(right - left), .height = @intCast(bottom - top) } };
+}
+
+pub fn bindStream(self: *const TextCache, commands: vk.VkCommandBuffer) void {
+    if (self.quads.items.len != 0)
+        vk.vkCmdBindVertexBuffers(commands, 0, 1, &self.stream.?.handle, &@as(vk.VkDeviceSize, 0));
+}
+
 pub const face_range: vk.VkPushConstantRange = .{ .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT, .size = @sizeOf(FacePaint) };
 pub const Projection = struct {
     paint: FacePaint = .{},
@@ -439,7 +493,6 @@ pub fn record(self: *const TextCache, commands: vk.VkCommandBuffer, pipeline: Vu
     vk.vkCmdPushConstants(commands, pipeline.layout, face_range.stageFlags, 0, face_range.size, &face.paint);
     vk.vkCmdBindPipeline(commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
     vk.vkCmdBindDescriptorSets(commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1, &self.atlas.?.descriptor, 0, null);
-    vk.vkCmdBindVertexBuffers(commands, 0, 1, &self.stream.?.handle, &@as(vk.VkDeviceSize, 0));
     vk.vkCmdDraw(commands, 6, count, 0, first);
     return 1;
 }

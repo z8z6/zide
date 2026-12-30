@@ -49,6 +49,7 @@ pub const Layer = struct {
     debug_session: @import("../debugger/session.zig") = undefined,
     debug_panel: @import("debug/panel.zig") = .{},
     search_panel: @import("search/panel.zig") = .{},
+    refactor: @import("editor/rename.zig") = .{},
     builds: @import("../build/manager.zig") = .{},
     targets: @import("targets/panel.zig") = .{},
     git: @import("zide_ui").GitPanel = .{},
@@ -62,6 +63,11 @@ pub const Layer = struct {
     styles: Reload,
     style_error: ?[]const u8 = null,
     style_buf: [220]u8 = undefined,
+
+    pub fn invalidateGit(self: *Layer) void {
+        self.blame.invalidate();
+        for (self.ws.tabs.items) |*doc| doc.git_lines.invalidate();
+    }
 
     pub fn tasksRunning(self: *const Layer) bool {
         return self.output.busy() or self.builds.pending != null;
@@ -150,6 +156,7 @@ pub const Layer = struct {
         self.session.saveBookmarks(&self.ws, null) catch |err| std.log.warn("Saving bookmarks: {s}", .{@errorName(err)});
         self.blame.deinit();
         self.search_panel.deinit(self.allocator);
+        self.refactor.clear();
         self.git.deinit(self.allocator, self.ws.io);
         self.git_ui.deinit(self.allocator);
         self.debug_panel.offline.deinit(self.allocator);
@@ -230,7 +237,7 @@ pub fn add(self: *Stack, process: std.process.Init, source: Source) !*Layer {
         .remote => |c| try Workspace.connect(a, process.io, c),
     };
     errdefer p.ws.deinit();
-    if (p.ws.remote() != null) p.terminal.default_title = "SSH";
+    if (p.ws.remote()) |r| p.terminal.default_title = r.connection.profile.transport();
     try p.ws.update();
     p.frame = try Frame.init(a);
     errdefer p.frame.deinit();

@@ -1,4 +1,5 @@
 test {
+    _ = @import("editor/git_lines.zig");
     _ = @import("editor/record_layout/root.zig");
     _ = @import("editor/binary/model.zig");
     _ = @import("workbench/binary/panel.zig");
@@ -109,6 +110,35 @@ test {
     _ = @import("editor/syntax.zig");
     _ = @import("editor/colors.zig");
     _ = @import("editor/document.zig");
+}
+
+test "Win32 custom frame delivers both Alt transitions without native menu handling" {
+    const std = @import("std");
+    const Win = @import("win");
+    const api = Win.api;
+    const Probe = struct {
+        sequence: u32 = 0,
+        fn handle(ctx: *anyopaque, _: *Win.Window, event: Win.Event) !Win.Action {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            switch (event) {
+                .key => |k| if (k.virtual_key == api.VK_MENU) {
+                    self.sequence = self.sequence * 10 + @as(u32, if (k.action == .press) 1 else if (k.action == .release) 2 else 3);
+                },
+                .focus_lost => self.sequence = 9,
+                else => {},
+            }
+            return .keep_open;
+        }
+    };
+    var probe = Probe{};
+    var window = try Win.Window.init(std.unicode.utf8ToUtf16LeStringLiteral("Alt test"), 480, 320);
+    defer window.deinit();
+    window.custom_frame = true;
+    window.listener = .{ .context = &probe, .handler = Probe.handle };
+    _ = api.SetWindowLongPtrW(window.hwnd, api.GWLP_USERDATA, @bitCast(@intFromPtr(&window)));
+    _ = api.SendMessageW(window.hwnd, api.WM_SYSKEYDOWN, api.VK_MENU, 0x20380001);
+    _ = api.SendMessageW(window.hwnd, api.WM_SYSKEYUP, api.VK_MENU, 0xc0380001);
+    try std.testing.expectEqual(12, probe.sequence);
 }
 
 test "Win32 virtual keys use the UI library's component key adapters" {

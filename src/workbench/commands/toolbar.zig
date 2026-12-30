@@ -85,6 +85,7 @@ const edit_items = [_]Item{
     .{ .group = "语言服务", .cmd = .remote_completion, .icon = .code, .name = "代码补全", .shortcut = "Ctrl + Space" },
     .{ .cmd = .remote_definition, .icon = .definition, .name = "跳转到定义", .shortcut = "F12" },
     .{ .cmd = .language_references, .icon = .references, .name = "查找所有引用", .shortcut = "Shift + F12" },
+    .{ .cmd = .rename_symbol, .icon = .rename, .name = "重命名符号…", .shortcut = "F2" },
     .{ .cmd = .language_hover, .icon = .info, .name = "查看类型与文档", .shortcut = "Ctrl + I" },
     .{ .cmd = .language_symbols, .icon = .symbol_table, .name = "搜索工作区符号", .shortcut = "Ctrl + T" },
     .{ .cmd = .language_restart, .icon = .refresh, .name = "重启语言服务" },
@@ -152,6 +153,7 @@ const editor_panels = [_]Item{
 const workspace_panels = [_]Item{
     panelItem(.browser, .{ .group = "工作区" }),
     panelItem(.search_panel, .{ .name = "搜索面板" }),
+    panelItem(.refactor, .{}),
     panelItem(.git, .{ .name = "Git 版本控制" }),
     panelItem(.remote, .{ .name = "远程中心" }),
     panelItem(.terminal, .{}),
@@ -256,8 +258,8 @@ const terminal_items = [_]Item{
     .{ .cmd = .close_terminal, .icon = .stop, .name = "结束当前终端" },
 };
 const remote_items = [_]Item{
-    .{ .cmd = .remote_quick, .icon = .server, .name = "SSH 快速连接…" },
-    .{ .cmd = .remote_add, .icon = .plus, .name = "添加 SSH 连接…" },
+    .{ .cmd = .remote_quick, .icon = .server, .name = "SSH / WSL 快速连接…" },
+    .{ .cmd = .remote_add, .icon = .plus, .name = "添加 SSH / WSL 连接…" },
     .{ .cmd = .remote_proxies, .icon = .server, .name = "选择默认 SSH 代理" },
     .{ .cmd = .remote_proxy_add, .icon = .plus, .name = "添加 SOCKS5 或 HTTP 代理…" },
     .{ .cmd = .remote_forward, .icon = .plus, .name = "添加本层端口转发…" },
@@ -321,7 +323,7 @@ const context_items = [_]Item{
     itemFor(.cut),             itemFor(.copy),              itemFor(.paste),             itemFor(.select_all),
     itemFor(.find),            itemFor(.toggle_bookmark),   itemFor(.comment),           itemFor(.duplicate_line),
     itemFor(.format_document), itemFor(.remote_completion), itemFor(.remote_definition), itemFor(.language_references),
-    itemFor(.language_hover),  fold_branch,
+    itemFor(.rename_symbol),   itemFor(.language_hover),    fold_branch,
 };
 
 // The command palette is flat. Toolbar branches reuse the same commands

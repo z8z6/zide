@@ -36,6 +36,7 @@ pub const Forward = struct {
 pub const Profile = struct {
     name: []const u8,
     host: []const u8,
+    wsl: bool = false,
     user: ?[]const u8 = null,
     port: ?u16 = null,
     identity: ?[]const u8 = null,
@@ -48,9 +49,21 @@ pub const Profile = struct {
     zls: []const u8 = "zls",
     forwards: []const Forward = &.{},
 
+    pub fn distribution(name: []const u8, workspace: ?[]const u8) Profile {
+        return .{ .name = name, .host = name, .workspace = workspace, .wsl = true, .mode = .agent };
+    }
+
+    pub fn transport(self: Profile) []const u8 {
+        return if (self.wsl) "WSL" else "SSH";
+    }
+
     pub fn validate(self: Profile) !void {
-        if (self.name.len == 0 or self.name.len > 128 or !path.printable(self.name) or
-            !net.validHost(self.host) or self.port == 0) return error.InvalidProfile;
+        if (self.name.len == 0 or self.name.len > 128 or !path.printable(self.name)) return error.InvalidProfile;
+        if (self.wsl) {
+            if (!@import("wsl.zig").valid(self.host) or self.platform != .linux or self.mode != .agent or
+                self.port != null or self.user != null or self.identity != null or self.proxy != null or
+                self.jump != null or self.forwards.len != 0) return error.InvalidProfile;
+        } else if (!net.validHost(self.host) or self.port == 0) return error.InvalidProfile;
         if (self.user) |user| if (!net.validId(user)) return error.InvalidProfile;
         if (self.identity) |id| if (!path.printable(id) or !std.fs.path.isAbsoluteWindows(id) or
             std.mem.findAny(u8, id, "\"%") != null) return error.InvalidIdentity;
@@ -89,6 +102,13 @@ fn destination(raw: []const u8) !Destination {
 /// The path is a literal suffix, not shell syntax. Spaces in it are allowed.
 pub fn quick(raw: []const u8) !Profile {
     const input = std.mem.trim(u8, raw, " \t");
+    if (std.ascii.startsWithIgnoreCase(input, "wsl://")) {
+        const uri = input[6..];
+        const split = std.mem.findScalar(u8, uri, '/') orelse uri.len;
+        const p = Profile.distribution(uri[0..split], if (split == uri.len) null else uri[split..]);
+        try p.validate();
+        return p;
+    }
     const stop = std.mem.findAny(u8, input, " \t") orelse input.len;
     const dest = try destination(input[0..stop]);
     const root = std.mem.trim(u8, input[stop..], " \t");
@@ -145,6 +165,7 @@ pub const Settings = struct {
     }
 
     pub fn route(self: Settings, p: Profile) !?net.Proxy {
+        if (p.wsl) return null;
         // An explicit jump chain wins over inherited defaults. With no
         // override, OpenSSH may apply an alias's existing ProxyJump.
         if (p.jump != null) return null;

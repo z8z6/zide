@@ -68,11 +68,7 @@ pub fn includeFlags(a: Allocator, p: *const Settings.Values, lang: Language, msv
     for (includes) |dir| try args.append(a, try std.mem.concat(a, u8, &.{ "-I", dir }));
     for (system) |dir| try args.append(a, try std.mem.concat(a, u8, &.{ if (msvc) "-imsvc" else "-isystem", dir }));
 }
-fn msvcDriver(program: []const u8) bool {
-    const exe = path.basename(program);
-    for ([_][]const u8{ "cl", "cl.exe", "clang-cl", "clang-cl.exe" }) |candidate| if (std.ascii.eqlIgnoreCase(exe, candidate)) return true;
-    return false;
-}
+const msvcDriver = @import("../build/msvc.zig").isDriver;
 
 /// Add paths to the *mirror* only. Both formats from the compilation database
 /// specification are common, even within one workspace. Parse one row at a
@@ -180,6 +176,19 @@ pub fn prepare(a: Allocator, io: std.Io, opts: Options, cache: []const u8) !?[]c
         return source;
     }
     if (explicit != null) return error.CompilationDatabaseNotFound;
+    // Visual Studio and existing Ninja trees may expose the CMake File API
+    // without exporting compile_commands.json. Never configure on open.
+    for (dirs[1..4]) |dir| {
+        const data = @import("cmake_database.zig").generate(a, io, opts, dir) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => return err,
+            else => continue,
+        };
+        if (data) |bytes| {
+            try writeChanged(io, a, stamp, "cmake-file-api");
+            try writeChanged(io, a, target, bytes);
+            return target;
+        }
+    }
     try writeChanged(io, a, stamp, "inferred");
     try infer(a, io, opts, target);
     return target;
@@ -237,13 +246,8 @@ fn infer(a: Allocator, io: std.Io, opts: Options, target: []const u8) !void {
     // A new CMake project can be opened before its first configure. Keep
     // conventional public headers reachable without executing a build.
     const flags = if (dir.statFile(io, "compile_flags.txt", .{})) |_| true else |_| false;
-    if (!flags and (if (dir.statFile(io, "CMakeLists.txt", .{})) |f| f.kind == .file else |_| false) and
-        (if (dir.statFile(io, "include", .{})) |f| f.kind == .directory else |_| false))
-    {
-        const include = try std.mem.concat(a, u8, &.{ "-I", try path.join(a, &.{ opts.root, "include" }) });
-        try c_args.append(a, include);
-        try args.append(a, include);
-    }
+    const Hints = @import("cmake_flags.zig");
+    const hints: Hints = if (flags) .{} else try Hints.read(a, io, dir, opts.root);
     // Without build commands, translated Zig headers should see the same SDK
     // as @cImport. Never override a project's explicit flags or compiler.
     if (opts.env) |env| {
@@ -258,8 +262,6 @@ fn infer(a: Allocator, io: std.Io, opts: Options, target: []const u8) !void {
             }
         }
     }
-    try c_args.append(a, "");
-    try args.append(a, "");
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeByte('[');
@@ -268,12 +270,86 @@ fn infer(a: Allocator, io: std.Io, opts: Options, target: []const u8) !void {
         if (opts.cancel) |stop| if (stop.isSet()) return error.Canceled;
         if (i != 0) try w.writeByte(',');
         const is_c = Language.detect(file) == .c;
-        const items = if (is_c) c_args.items else args.items;
-        items[items.len - 1] = file;
-        try std.json.Stringify.value(.{ .directory = opts.root, .file = file, .arguments = items }, .{}, w);
+        const cmd = if (is_c) &c_args else &args;
+        const base = cmd.items.len;
+        defer cmd.shrinkRetainingCapacity(base);
+        try hints.append(a, file, cmd, is_c, msvcDriver(cmd.items[0]));
+        try cmd.append(a, file);
+        try std.json.Stringify.value(.{ .directory = opts.root, .file = file, .arguments = cmd.items }, .{}, w);
     }
     try w.writeByte(']');
     try writeChanged(io, a, target, out.written());
+}
+
+test "unconfigured CMake targets use their own literal headers and macros" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "one.cpp", "two.cpp" }) |file| try tmp.dir.writeFile(t.io, .{ .sub_path = file, .data = "" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "CMakeLists.txt", .data =
+        \\project(one)
+        \\set(CMAKE_CXX_STANDARD 17)
+        \\add_executable(${PROJECT_NAME} one.cpp)
+        \\add_executable(two two.cpp)
+        \\if(UNKNOWN)
+        \\add_compile_definitions(UNKNOWN_DEFINE)
+        \\endif()
+        \\target_include_directories(one PRIVATE ${PROJECT_SOURCE_DIR}/vendor)
+        \\target_compile_definitions(one PRIVATE ONE=1)
+        \\target_compile_features(one PRIVATE cxx_std_20)
+    });
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const target = try path.join(a, &.{ root, "result.json" });
+    try infer(a, t.io, .{ .root = root }, target);
+    const raw = try tmp.dir.readFileAlloc(t.io, "result.json", a, .limited(8192));
+    const data = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    try t.expectEqual(2, data.array.items.len);
+    for (data.array.items) |row| {
+        const first = std.mem.endsWith(u8, row.object.get("file").?.string, "one.cpp");
+        const bytes = try std.json.Stringify.valueAlloc(a, row.object.get("arguments").?, .{});
+        for ([_][]const u8{ "vendor", "-DONE=1", "-std=c++20" }) |flag| try t.expectEqual(first, std.mem.find(u8, bytes, flag) != null);
+        try t.expect(std.mem.find(u8, bytes, "UNKNOWN_DEFINE") == null);
+        try t.expectEqual(!first, std.mem.find(u8, bytes, "-std=c++17") != null);
+    }
+}
+
+test "CMake File API restores target-specific definitions and include directories without building" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reply = "build-debug/.cmake/api/v1/reply/";
+    try tmp.dir.createDirPath(t.io, reply);
+    try tmp.dir.createDirPath(t.io, "mirror");
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const bin = try tmp.dir.realPathFileAlloc(t.io, "build-debug", a);
+    const mirror = try tmp.dir.realPathFileAlloc(t.io, "mirror", a);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "build-debug/CMakeCache.txt", .data = try std.fmt.allocPrint(a, "CMAKE_HOME_DIRECTORY:INTERNAL={s}\nCMAKE_CXX_COMPILER:FILEPATH=cl.exe\n", .{root}) });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = reply ++ "index-1.json", .data =
+        \\{"objects":[{"kind":"codemodel","jsonFile":"model.json"}]}
+    });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = reply ++ "model.json", .data = try std.json.Stringify.valueAlloc(a, .{
+        .paths = .{ .source = root, .build = bin },
+        .configurations = .{.{ .name = "Debug", .targets = .{.{ .id = "app", .name = "app", .jsonFile = "target.json" }} }},
+    }, .{}) });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = reply ++ "target.json", .data =
+        \\{"compileGroups":[{"language":"CXX","defines":[{"define":"FEATURE=1"}],"includes":[{"path":"X:/public headers"}],"compileCommandFragments":[{"fragment":"/std:c++20 /EHsc"}]},{"language":"C"}],
+        \\"sources":[{"path":"src/main.cpp","compileGroupIndex":0},{"path":"other.c","compileGroupIndex":1},{"path":"hdr.h"}]}
+    });
+    _ = try prepare(a, t.io, .{ .root = root }, mirror);
+    const bytes = try tmp.dir.readFileAlloc(t.io, "mirror/compile_commands.json", a, .limited(8192));
+    const records = try std.json.parseFromSliceLeaky([]const struct { arguments: []const []const u8 }, a, bytes, .{ .ignore_unknown_fields = true });
+    try t.expectEqual(2, records.len);
+    try t.expectEqualStrings("cl.exe", records[0].arguments[0]);
+    try t.expectEqualStrings("/std:c++20", records[0].arguments[1]);
+    try t.expectEqualStrings("-DFEATURE=1", records[0].arguments[3]);
+    try t.expectEqualStrings("-IX:/public headers", records[0].arguments[4]);
+    try t.expectEqual(2, records[1].arguments.len);
 }
 
 test "a managed CMake build exposes its real compiler flags in default and custom directories" {

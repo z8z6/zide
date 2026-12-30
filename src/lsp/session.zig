@@ -38,6 +38,7 @@ pub fn start(a: Allocator, io: Io, opts: Options) !*Session {
     owned.cancel = &self.stop;
     owned.paths = try @import("settings.zig").copy(tmp, &opts.paths, opts.server);
     owned.root = try tmp.dupe(u8, opts.root);
+    if (opts.workspace) |workspace| owned.workspace = try tmp.dupe(u8, workspace);
     if (opts.cache) |cache| owned.cache = try tmp.dupe(u8, cache);
     if (opts.database) |db| owned.database = try tmp.dupe(u8, db);
     self.* = .{ .a = a, .io = io, .opts = owned, .arena = arena.state };

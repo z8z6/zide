@@ -71,6 +71,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
         }
         if (task.request == .open and err == error.NotUtf8Text) return error.UnsupportedFileFormat;
         if (task.request == .language and err == error.RemoteDisconnected) return error.LanguageServerUnavailable;
+        if (remote.connection.profile.wsl and (err == error.RemoteDisconnected or err == error.RemoteTimeout)) return error.WslDisconnected;
         if (task.request == .stats) remote.next_sample = now + 10000;
         if (task.request == .index) remote.next_scan = now + 30000;
         return err;
@@ -100,7 +101,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
             if (visible) {
                 if (app.overlay.mode == .search or app.overlay.mode == .quick) app.overlay.filter(ws);
                 const partial = if (tree.truncated) translate(.partial) else "";
-                if (task.request.index == .connect) app.tell(false, "SSH 已连接   {s}   ·   {d} 项{s}", .{ remote.connection.profile.name, tree.items.len, partial });
+                if (task.request.index == .connect) app.tell(false, "{s} 已连接   {s}   ·   {d} 项{s}", .{ remote.connection.profile.transport(), remote.connection.profile.name, tree.items.len, partial });
                 if (task.request.index == .refresh) app.tell(false, "远程目录已刷新   {d} 项{s}", .{ tree.items.len, partial });
             }
         },

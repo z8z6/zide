@@ -74,6 +74,7 @@ const Probe = struct {
             .hover => .hover,
             .symbols => .symbols,
             .formatting => .formatting,
+            .rename => .rename,
             .references, .counterpart, .declaration, .implementation => .references,
         });
     }
@@ -259,6 +260,8 @@ pub fn main(proc: std.process.Init) !void {
     const a = proc.arena.allocator();
     const cwd = try std.process.currentPathAlloc(proc.io, a);
     if (proc.environ_map.get("ZIDE_LSP_SUITE")) |suite| {
+        if (std.mem.eql(u8, suite, "reflection")) return checkReflection(proc, cwd);
+        if (std.mem.eql(u8, suite, "rename")) return checkRename(proc, cwd);
         if (std.mem.eql(u8, suite, "semantic")) return checkSemantics(proc, cwd);
         if (std.mem.eql(u8, suite, "ir")) return checkIrSources(proc, cwd, proc.environ_map.get("ZIDE_LLVM_ROOT") orelse return error.MissingLlvmRoot);
         if (std.mem.eql(u8, suite, "native")) return nativeServers(proc, cwd);
@@ -699,6 +702,92 @@ fn unbuiltCpp(proc: std.process.Init, cwd: []const u8) !void {
         if (std.mem.eql(u8, hit.name, "unopenedFeature") and Client.samePath(other, hit.path)) break;
     } else return error.MissingUnopenedFeature;
     print("  compile_flags.txt, header navigation, unopened translation unit OK\n", .{});
+}
+
+fn checkReflection(proc: std.process.Init, cwd: []const u8) !void {
+    const a = proc.arena.allocator();
+    const root = try path.join(a, &.{ cwd, ".zig-cache", "lsp-fixtures", "reflection" });
+    try Io.Dir.cwd().createDirPath(proc.io, root);
+    const file = try path.join(a, &.{ root, "main.zig" });
+    const code = "const n: u32 = 42;\nconst T = @TypeOf(n);\nconst sz = @sizeOf(T);\n";
+    try Io.Dir.cwd().writeFile(proc.io, .{ .sub_path = file, .data = code });
+    const session = try Session.start(proc.gpa, proc.io, .{ .root = root, .server = .zig_analyzer, .inherited = proc.environ_map });
+    defer session.destroy();
+    var probe = Probe{ .server = session };
+    try probe.sync(file, code);
+    try probe.ready();
+    inline for (.{ "T =", "sz =" }, .{ "const T: type = u32", "const sz: comptime_int = 4" }) |key, expected| {
+        probe.serial += 1;
+        try session.submit(.{ .evaluate = .{ .uid = 1, .revision = probe.revision, .ticket = probe.serial, .offset = std.mem.find(u8, code, key).? } });
+        const result = try probe.waitFor(.evaluation, 9000);
+        defer result.destroy();
+        print("{s}\n", .{result.data.answer.evaluation});
+        try assert(std.mem.find(u8, result.data.answer.evaluation, expected) != null);
+    }
+}
+
+fn checkRename(proc: std.process.Init, cwd: []const u8) !void {
+    const a = proc.arena.allocator();
+    const dir = Io.Dir.cwd();
+    inline for (.{ .clangd, .zig_analyzer }) |kind| {
+        const cpp = kind == .clangd;
+        const root = try path.join(a, &.{ cwd, ".zig-cache", "lsp-fixtures", "rename", @tagName(kind) });
+        try dir.createDirPath(proc.io, root);
+        const file = try path.join(a, &.{ root, if (cpp) "api.hpp" else "api.zig" });
+        const code = if (cpp)
+            "int compute(int value);\ninline int twice(int local) { return local + local; }\ninline int other(int local) { return local; }\n"
+        else
+            "pub fn compute(value: i32) i32 { return value; }\npub fn twice(local: i32) i32 { return local + local; }\npub fn other(local: i32) i32 { return local; }\n";
+        try dir.writeFile(proc.io, .{ .sub_path = file, .data = code });
+        const count = if (cpp) 52 else 1;
+        const calls = if (cpp) 21 else 1;
+        for (0..count) |i| {
+            const name = if (cpp) try std.fmt.allocPrint(a, "caller{d}.cpp", .{i}) else "main.zig";
+            const caller = try path.join(a, &.{ root, name });
+            const text = if (cpp) comptime blk: {
+                var body: []const u8 = "#include \"api.hpp\"\nstatic int test() {\n";
+                for (1..calls) |_| body = body ++ "  compute(1);\n";
+                break :blk body ++ "  return compute(1);\n}\n";
+            } else "const api = @import(\"api.zig\");\npub fn run() i32 { return api.compute(1); }\n";
+            try dir.writeFile(proc.io, .{ .sub_path = caller, .data = text });
+        }
+        const session = try Session.start(proc.gpa, proc.io, .{ .root = root, .server = kind, .inherited = proc.environ_map });
+        defer session.destroy();
+        var probe = Probe{ .server = session };
+        try probe.sync(file, code);
+        try probe.ready();
+        if (cpp) {
+            const start = Io.Clock.awake.now(proc.io);
+            while (session.progress.completed.load(.acquire) == 0) {
+                if (session.done.isSet() or start.durationTo(Io.Clock.awake.now(proc.io)).toMilliseconds() > 15000) return error.MissingBackgroundIndex;
+                try Io.sleep(proc.io, .fromMilliseconds(20), .awake);
+            }
+        }
+        const result = try probe.request(.rename, std.mem.find(u8, code, "compute").? + 2, "calculate");
+        defer result.destroy();
+        print("  {s} rename: {d} locations\n", .{ @tagName(kind), result.data.answer.rename.len });
+        try assert(result.data.answer.rename.len == count * calls + 1);
+        const local = try probe.request(.rename, std.mem.find(u8, code, "local").? + 2, "operand");
+        defer local.destroy();
+        try assert(local.data.answer.rename.len == 3);
+        for (local.data.answer.rename) |edit| try assert(edit.start.line == 1);
+        var ws = try @import("editor/workspace.zig").fromProject(proc.gpa, proc.io, root, path.basename(file));
+        defer ws.deinit();
+        ws.doc().move(std.mem.find(u8, code, "compute").? + 2, false);
+        ws.doc().revision = probe.revision;
+        var plan = try @import("editor/rename.zig").init(&ws, result.data.answer.rename, "compute", "calculate");
+        defer plan.deinit();
+        try assert(plan.rows.len == count * calls + 1 and plan.files.len == count + 1);
+        try plan.apply(&ws);
+        try assert(std.mem.find(u8, ws.doc().text(), "calculate") != null);
+        for (plan.files) |f| {
+            if (f.uid != null) continue;
+            const saved = try dir.readFileAlloc(proc.io, f.path, a, .limited(4096));
+            try assert(std.mem.count(u8, saved, "calculate(1)") == calls);
+            try dir.writeFile(proc.io, .{ .sub_path = f.path, .data = f.before });
+        }
+        print("  scope isolation, preview and unopened caller writes OK\n", .{});
+    }
 }
 
 fn zigStd(proc: std.process.Init, cwd: []const u8) !void {

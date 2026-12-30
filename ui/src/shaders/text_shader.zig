@@ -17,18 +17,12 @@ export fn vertex() callconv(.spirv_vertex) void {
     const x = rect[0] + p[0] * rect[2];
     const y = rect[1] + p[1] * rect[3];
     const axis = face.axis;
+    spirv.position_out.* = @import("face.zig").project(x, y, axis, face.rotation);
     if (axis[2] > 0) {
-        // Rotate each vertex about X at a distance of half the face height
-        // behind the resting plane. UVs retain perspective interpolation.
-        const r = face.rotation;
-        const local = (y - axis[1]) / axis[2];
-        const w = 1 + (local * r[1] + 1 - r[0]) * axis[3];
-        const light = r[2];
+        const light = face.rotation[2];
         tint_out.* = tint.* * V4{ if (tint.*[0] < 0) 1 else light, light, light, 1 };
-        spirv.position_out.* = .{ x + axis[0] * (w - 1), axis[1] * w + (local * r[0] + r[1]) * axis[2] * r[3], 0.5 * w, w };
     } else {
         tint_out.* = tint.*;
-        spirv.position_out.* = .{ x, y, 0, 1 };
     }
 }
 

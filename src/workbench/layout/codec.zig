@@ -9,7 +9,7 @@ const Id = Dock.Id;
 const Item = Dock.Item;
 const layout = @import("zide_ui").layout;
 const Allocator = std.mem.Allocator;
-const current_version: u16 = 15;
+const current_version: u16 = 16;
 
 const Node = struct {
     split: ?layout.Axis = null,
@@ -138,7 +138,7 @@ pub fn encodeBook(a: Allocator, views: *const Views, docs: usize) !Book {
 fn target(m: *const Dock, k: u16, state: State, docs: usize, active: usize) !Item {
     const count = try toolCount(state.version);
     if (k >= count + state.docs) return error.InvalidLayout;
-    const it: Item = if (k >= count + docs) .doc(active) else savedItem(k, count);
+    const it: Item = if (k >= count + docs) .doc(active) else savedItem(k, count, state.version);
     const id = m.find(it) orelse return error.InvalidLayout;
     if (!m.visible(it) or m.nodes[id].collapsed) return error.InvalidLayout;
     return it;
@@ -171,13 +171,13 @@ pub fn decodeBook(a: Allocator, data: Book, docs: usize) !Views {
         if (state.zoom_tab) |k| page.dock.zoom = page.dock.find(try target(&page.dock, k, state, docs, page.active));
         page.status = .{ .bottom = state.status.bottom, .left = state.status.left, .right = state.status.right };
         if (state.status.items.len > try toolCount(state.version)) return error.InvalidLayout;
-        const shared = @min(page.status.items.len, state.status.items.len);
+        const shared = @min(if (state.version < 16) @as(usize, 19) else page.status.items.len, state.status.items.len);
         @memcpy(page.status.items[0..shared], state.status.items[0..shared]);
-        if (state.status.items.len > Panels.tools.len) {
+        if (state.status.items.len > shared) {
             // Prefer an explicit side over the previous version's default.
             const slot = &page.status.items[@backingInt(Item.targets)];
             const old_default: Place = if (state.version < 14) .bottom else .right;
-            for (state.status.items[Panels.tools.len..]) |place| {
+            for (state.status.items[shared..]) |place| {
                 if (slot.* == .none or (slot.* == old_default and place != .none)) slot.* = place;
             }
         }
@@ -204,9 +204,9 @@ pub fn decodeBook(a: Allocator, data: Book, docs: usize) !Views {
     return fresh;
 }
 
-fn savedItem(k: u16, tool_count: usize) Item {
+fn savedItem(k: u16, tool_count: usize, version: u16) Item {
     if (k >= tool_count) return .doc(k - tool_count);
-    return if (k >= @backingInt(Item.targets) and tool_count > Panels.tools.len) .targets else @fromBackingInt(k);
+    return if (k >= @backingInt(Item.targets) and version >= 12 and version <= 14) .targets else @fromBackingInt(k);
 }
 
 // Versions 12–14 had two or three task tabs. Keep the focused one, then
@@ -216,7 +216,7 @@ fn taskSlot(state: State, tool_count: usize) u16 {
     const first = @backingInt(Item.targets);
     var best: u16 = first;
     var score: u8 = 0;
-    if (tool_count <= Panels.tools.len) return best;
+    if (state.version < 12 or state.version > 14) return best;
     for (state.nodes) |node| {
         for (node.tabs) |k| {
             if (k < first or k >= tool_count or std.mem.findScalar(u16, state.hidden, k) != null) continue;
@@ -257,6 +257,7 @@ fn toolCount(version: u16) !usize {
         12 => 20,
         13, 14 => 21,
         15 => 19,
+        16 => 20,
         else => error.InvalidLayout,
     };
 }
@@ -295,7 +296,7 @@ fn restoreTree(state: State, n: usize) !Dock {
         for (node.tabs) |k| {
             if ((node.collapsed and k >= tool_count) or k >= total or seen[k]) return error.InvalidLayout;
             seen[k] = true;
-            const it = savedItem(k, tool_count);
+            const it = savedItem(k, tool_count, state.version);
             if (it == .targets and k != slot) continue;
             kept[len] = it;
             len += 1;
@@ -312,7 +313,7 @@ fn restoreTree(state: State, n: usize) !Dock {
         const t = group.tabs();
         t.position = node.tab_position;
         group.collapsed = node.collapsed;
-        const current = savedItem(node.current, tool_count);
+        const current = savedItem(node.current, tool_count, state.version);
         if (t.find(current) != null) t.current = current;
         if (node.floating) |b| {
             if (m.n_floating >= Dock.max_floats) return error.InvalidLayout;
@@ -321,7 +322,7 @@ fn restoreTree(state: State, n: usize) !Dock {
             group.floating = b;
             group.pinned = node.pinned;
             if (node.home) |home| if (home < total) {
-                const to = savedItem(home, tool_count);
+                const to = savedItem(home, tool_count, state.version);
                 if (t.find(to) == null) group.return_to = to;
             };
             m.floating[m.n_floating] = id;
@@ -370,9 +371,16 @@ fn restoreTree(state: State, n: usize) !Dock {
         tabs.current = current;
         m.hide(item);
     }
+    if (state.version < 16) {
+        const tabs = m.nodes[m.find(.output).?].tabs();
+        const current = tabs.current;
+        tabs.insert(.refactor, null);
+        tabs.current = current;
+        m.hide(.refactor);
+    }
     for (state.hidden) |k| {
         if (k >= tool_count) return error.InvalidLayout;
-        const item = savedItem(k, tool_count);
+        const item = savedItem(k, tool_count, state.version);
         if (item == .targets and k != slot) continue;
         if (!m.visible(item)) return error.InvalidLayout;
         m.hide(item);
@@ -647,10 +655,10 @@ test "the old default Debug footer is removed once, user choices survive" {
     }
 }
 
-test "v11 and v12 keep documents and output visibility when adding new task panels" {
+test "older layouts retain documents and keep refactor preview hidden" {
     const t = std.testing;
-    inline for (.{ 11, 12 }) |version| {
-        const tools = if (version == 11) 18 else 20;
+    inline for (.{ 11, 12, 14, 15 }) |version| {
+        const tools = comptime toolCount(version) catch unreachable;
         var tabs: [tools + 2]u16 = undefined;
         for (&tabs, 0..) |*id, i| id.* = @intCast(i);
         const view = State{
@@ -676,6 +684,7 @@ test "v11 and v12 keep documents and output visibility when adding new task pane
         for ([_]*Views{ &views, &again }) |book| {
             const dock = &book.active().dock;
             try t.expect(dock.visible(.output) and !dock.visible(.search_panel));
+            try t.expect(dock.find(.refactor) != null and !dock.visible(.refactor));
             try t.expect(dock.visible(.doc(0)) and dock.visible(.doc(1)));
             try t.expectEqual(Item.doc(1), dock.nodes[dock.selected].tabs().current);
             try t.expectEqual(dock.find(.doc(1)), dock.zoom);

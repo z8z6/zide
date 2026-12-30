@@ -52,7 +52,7 @@ const Source = struct {
 const Row = union(enum) {
     source: Source,
     semantic: Hit,
-    profile: struct { index: usize, name: []const u8, host: []const u8 },
+    profile: struct { index: usize, transport: []const u8, name: []const u8, host: []const u8 },
     command: ui.Command,
 
     fn capture(a: Allocator, app: *App, result: ui.Action, hits: []const Hit) !Row {
@@ -75,7 +75,7 @@ const Row = union(enum) {
             },
             .remote_open => |i| blk: {
                 const p = try app.remotes.profile(i);
-                break :blk .{ .profile = .{ .index = i, .name = try a.dupe(u8, p.name), .host = try a.dupe(u8, p.host) } };
+                break :blk .{ .profile = .{ .index = i, .transport = p.transport(), .name = try a.dupe(u8, p.name), .host = try a.dupe(u8, p.host) } };
             },
             .command => |cmd| .{ .command = cmd },
             else => unreachable,
@@ -94,7 +94,7 @@ const Row = union(enum) {
             },
             .semantic => |hit| std.meta.eql(hit.position, other.semantic.position) and std.mem.eql(u8, hit.path, other.semantic.path) and std.mem.eql(u8, hit.name, other.semantic.name),
             .command => |cmd| cmd == other.command,
-            .profile => |p| std.mem.eql(u8, p.name, other.profile.name) and std.mem.eql(u8, p.host, other.profile.host),
+            .profile => |p| std.mem.eql(u8, p.transport, other.profile.transport) and std.mem.eql(u8, p.name, other.profile.name) and std.mem.eql(u8, p.host, other.profile.host),
         };
     }
 
@@ -105,7 +105,7 @@ const Row = union(enum) {
             .command => |cmd| try app.command(cmd),
             .profile => |target| {
                 if (app.remotes.profile(target.index)) |p| {
-                    if (std.mem.eql(u8, target.name, p.name) and std.mem.eql(u8, target.host, p.host)) return app.act(.{ .remote_open = target.index });
+                    if (std.mem.eql(u8, target.transport, p.transport()) and std.mem.eql(u8, target.name, p.name) and std.mem.eql(u8, target.host, p.host)) return app.act(.{ .remote_open = target.index });
                 } else |_| {}
                 app.tell(false, "连接配置已更改，请刷新搜索结果", .{});
             },
@@ -316,7 +316,7 @@ fn label(c: ui.Canvas, ws: *const Workspace, commands: *const [Toolbar.commands.
         },
         .profile => |p| return .{
             .title = p.name,
-            .detail = try c.format("SSH   ·   {s}", .{p.host}),
+            .detail = try c.format("{s}   ·   {s}", .{ p.transport, p.host }),
             .icon = .{ .kind = .server, .color = theme.iconColor(.server) },
             .tip = p.host,
         },

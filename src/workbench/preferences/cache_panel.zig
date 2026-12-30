@@ -162,7 +162,7 @@ fn projectsSection(c: Canvas, b: Rect, ws: *const Workspace, report: ?*const Usa
     const folders = &ws.folders;
     const remote = ws.remote() != null;
     const total: ?Usage.Size = if (report) |r| if (remote) null else r.project_size else null;
-    const detail = if (remote) "SSH" else if (total != null and total.?.partial) translate(.some_files_unreadable) else try messages.count(c.scratch, folders.paths.len, .one_project, .project_count);
+    const detail = if (ws.remote()) |r| r.connection.profile.transport() else if (total != null and total.?.partial) translate(.some_files_unreadable) else try messages.count(c.scratch, folders.paths.len, .one_project, .project_count);
     try heading(c, b, translate(.project_data), detail, total);
     try c.hline(b.x, b.y + 33, b.width, colors.line);
     if (remote) {

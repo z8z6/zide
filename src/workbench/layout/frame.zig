@@ -88,7 +88,7 @@ pub fn panelStyle(self: *Frame, it: Dock.Item) widget.Style {
     return self.node(switch (it) {
         .graph, .remote => .graph,
         .browser => .browser,
-        .terminal, .output, .problems, .performance, .cache, .debugger, .git => .output,
+        .terminal, .output, .problems, .performance, .cache, .debugger, .git, .refactor => .output,
         .disassembly => .editor,
         .details, .bookmarks, .outline, .search_panel => .inspector,
         .settings, .code_colors, .language_paths, .targets => .editor,

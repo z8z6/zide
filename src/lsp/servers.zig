@@ -14,6 +14,7 @@ pub const Language = @import("../languages/registry.zig").Language;
 
 pub const Options = struct {
     root: []const u8,
+    workspace: ?[]const u8 = null,
     server: Server,
     inherited: *const Env,
     cache: ?[]const u8 = null,
@@ -314,9 +315,17 @@ pub fn prepare(a: Allocator, io: std.Io, opts: Options) !Launch {
             const binary = try executable(a, io, &env, "ZIDE_CLANGD", "clangd.exe", try path.join(a, &.{ tools, "clangd_23.1.0", "bin", "clangd.exe" }));
             const db = opts.database orelse opts.inherited.get("ZIDE_COMPILE_COMMANDS_DIR");
             database = try compilation.prepare(a, io, .{ .root = opts.root, .explicit = if (db) |value| try absolute(a, io, value) else null, .cancel = opts.cancel, .paths = opts.paths, .env = &env }, cache);
+            // In particular, cl.exe commands from Ninja omit the INCLUDE
+            // environment supplied by the Visual Studio developer shell.
+            const msvc = @import("../build/msvc.zig");
+            const driver = @import("settings.zig").first(opts.paths.cpp_compiler) orelse "";
+            if (driver.len == 0 or msvc.isDriver(driver)) _ = try msvc.apply(a, io, &env, driver, false);
             const cores = std.Thread.getCpuCount() catch 4;
             const jobs = if (opts.jobs != 0) @as(usize, opts.jobs) else std.math.clamp(cores / 2, 1, 8);
-            try args.appendSlice(a, &.{ binary, "--enable-config=0", "--clang-tidy=0", "--header-insertion=never", "--background-index-priority=low", "--log=error", try std.fmt.allocPrint(a, "-j={d}", .{jobs}), if (opts.background) "--background-index" else "--background-index=0", try std.fmt.allocPrint(a, "--compile-commands-dir={s}", .{cache}) });
+            // The interactive list has its own display cap. Refactoring must
+            // receive the entire result, even across more than 50 files.
+            try args.appendSlice(a, &.{ binary, "--limit-references=0", "--rename-file-limit=0" });
+            try args.appendSlice(a, &.{ "--enable-config=0", "--clang-tidy=0", "--header-insertion=never", "--background-index-priority=low", "--log=error", try std.fmt.allocPrint(a, "-j={d}", .{jobs}), if (opts.background) "--background-index" else "--background-index=0", try std.fmt.allocPrint(a, "--compile-commands-dir={s}", .{cache}) });
         },
         .pyright => {
             const node = try executable(a, io, &env, "ZIDE_NODE", "node.exe", null);

@@ -492,6 +492,10 @@ fn windowProc(hwnd: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win
         },
         win.WM_SYSKEYDOWN, win.WM_SYSKEYUP => {
             self.emit(input.keyEvent(message, wparam, lparam));
+            // The custom frame has no native menu bar. Forward Alt to the
+            // editor but don't let DefWindowProc enter menu mode on release.
+            // Other system keys (including Alt+Space and Alt+F4) stay native.
+            if (self.custom_frame and wparam == win.VK_MENU) return 0;
             return win.DefWindowProcW(hwnd, message, wparam, lparam);
         },
         // Both messages deliver UTF-16 units to this Unicode window. Consume

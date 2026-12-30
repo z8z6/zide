@@ -39,7 +39,10 @@ pub fn remote(self: *const Workspace) ?*Remote {
 pub fn connect(a: Allocator, io: std.Io, connection: @import("../remote/ssh.zig").Connection) !Workspace {
     const p = connection.profile;
     const root = p.workspace orelse return error.MissingRemoteRoot;
-    const key = try std.fmt.allocPrint(a, "ssh://{s}@{s}:{d}/{s}/{s}", .{ p.user orelse "", p.host, p.port orelse 0, p.name, root });
+    const key = if (p.wsl)
+        try std.fmt.allocPrint(a, "wsl://{s}{s}", .{ p.host, root })
+    else
+        try std.fmt.allocPrint(a, "ssh://{s}@{s}:{d}/{s}/{s}", .{ p.user orelse "", p.host, p.port orelse 0, p.name, root });
     defer a.free(key);
     var self = Workspace{ .allocator = a, .io = io, .folders = try Folders.remote(a, root, p.name, key, p.platform == .linux) };
     errdefer self.deinit();
@@ -267,6 +270,7 @@ fn changeRoots(self: *Workspace, folders: Folders) !void {
     try self.scanLocal(&next);
     for (self.tabs.items) |*tab| {
         tab.language_folder = next.index(self.languageRoot(tab)) orelse 0;
+        tab.analysis_root_len = null;
     }
     self.folders.deinit(self.allocator);
     self.folders = next;

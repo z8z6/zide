@@ -79,7 +79,7 @@ const WindowTests = struct {
             else => {},
         }
         switch (id) {
-            .lsp, .preferences, .editor, .format, .llvm, .assets, .debugger, .frames, .navigation, .entries => useTools(b, run),
+            .lsp, .preferences, .editor, .reflection, .format, .llvm, .assets, .debugger, .frames, .navigation, .entries => useTools(b, run),
             else => {},
         }
         return run;
@@ -178,6 +178,7 @@ pub fn build(b: *std.Build) void {
     // of a different content-addressed .zig-cache directory each time.
     run.step.dependOn(&install_editor.step);
     run.step.dependOn(&install_bridge.step);
+    run.step.dependOn(agents);
     useLanguageServer(b, run, install_lang);
     run.addPassthruArgs();
     run.setCwd(b.path("."));
@@ -279,6 +280,8 @@ pub fn build(b: *std.Build) void {
     _ = windows.add(.markdown, "Check live Markdown preview, scrolling and navigation in a native window");
     _ = windows.add(.preferences, "Exercise syntax colors, code folding and language paths in the native editor");
     _ = windows.add(.editor, "Verify autosave, wrapping, shortcuts, scrollbars and multi-row tabs");
+    _ = windows.add(.reflection, "Preview Zig reflection across nested loops with Alt and inspect the result");
+    _ = windows.add(.chrome, "Check title rotation, Git marks and Zig block shading in a native window");
     _ = windows.add(.format, "Verify global and language indentation, formatters, undo and stale results");
     const entries_window = windows.add(.entries, "Launch new Zig and C++ programs and tests from the editor and target browser");
     useDebugger(b, entries_window);
@@ -344,7 +347,7 @@ pub fn build(b: *std.Build) void {
     lsp_exe.root_module.addImport("zide_ui", ui.module("zide_ui"));
     const lsp_run = b.addRunArtifact(lsp_exe);
     useLanguageServer(b, lsp_run, test_lang);
-    if (b.option([]const u8, "lsp-suite", "Limit language checks to native, sdk, semantic, formatting or ir (requires -Dllvm-root)")) |suite| lsp_run.setEnvironmentVariable("ZIDE_LSP_SUITE", suite);
+    if (b.option([]const u8, "lsp-suite", "Limit language checks to native, sdk, semantic, formatting, reflection, rename or ir (requires -Dllvm-root)")) |suite| lsp_run.setEnvironmentVariable("ZIDE_LSP_SUITE", suite);
     lsp_run.setCwd(b.path("."));
     useTools(b, lsp_run);
     if (b.option([]const u8, "llvm-root", "LLVM monorepo for the language and search benchmark")) |root| {

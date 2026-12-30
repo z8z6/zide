@@ -1,6 +1,5 @@
 //! Shared graph surface and sockets. Work in framebuffer pixels for edge
 //! coverage, node-local units for lighting, and linear RGB for compositing.
-const spirv = @import("std").spirv;
 const quad = @import("quad.zig");
 const sdf = @import("sdf.zig");
 const lacquer = @import("lacquer.zig");
@@ -21,7 +20,7 @@ fn sq(x: f32) f32 {
     return x * x;
 }
 fn local() V2 {
-    return .{ spirv.frag_coord[0] - paint.center_half_size[0], spirv.frag_coord[1] - paint.center_half_size[1] };
+    return quad.pixel() - V2{ paint.center_half_size[0], paint.center_half_size[1] };
 }
 
 pub fn shell(tint: V3, opacity: f32) void {
@@ -74,7 +73,7 @@ pub fn shell(tint: V3, opacity: f32) void {
         sat((16 - d / scale) * 0.25) * (if (light) @as(f32, 0.40) else 1);
     const alpha = mask + (1 - mask) * shadow;
     const color = rgb * v(mask / @max(0.00001, alpha));
-    quad.color.* = .{ color[0], color[1], color[2], opacity * alpha };
+    quad.write(.{ color[0], color[1], color[2], opacity * alpha });
 }
 
 pub fn pin(tint: V3, opacity: f32) void {
@@ -106,5 +105,5 @@ pub fn pin(tint: V3, opacity: f32) void {
         color = mix(color, ink, fill);
         alpha = @max(alpha, fill);
     }
-    quad.color.* = .{ color[0], color[1], color[2], opacity * alpha };
+    quad.write(.{ color[0], color[1], color[2], opacity * alpha });
 }

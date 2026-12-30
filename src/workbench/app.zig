@@ -81,6 +81,7 @@ click_owner: ?Dock.Id = null,
 suppress_space: bool = false,
 recorded_key: ?u16 = null,
 shift_tap: @import("commands/shift_tap.zig") = .{},
+alt_preview_held: bool = false,
 click_time: f32 = -5,
 click_point: ui.Point = ui.none,
 click_count: usize = 0,
@@ -338,7 +339,7 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
         },
         .focus_gained => {
             s.focused = true;
-            self.layer.blame.invalidate();
+            self.layer.invalidateGit();
             self.layer.view.last_move = now;
             if (s.group) |id| {
                 const group = &self.layer.frame.dock.nodes[id];
@@ -352,6 +353,7 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
             self.layer.language.dismissHover(s.group);
             self.link_press = null;
             s.focused = false;
+            self.alt_preview_held = false;
             self.layer.git.closeMenu();
             if (self.owns(.settings)) self.layer.settings.selector.close();
             self.suppress_space = false;
@@ -399,6 +401,11 @@ fn tick(self: *Self, now: f32) !void {
     if (self.deck.open and Paint.stalePreview(self) != null) self.desk.main.request();
     if (self.deck.open) self.desk.closeTools() else self.desk.sync(&self.layer.frame.dock, self, onEvent) catch |err| self.report(err);
     const old_tree = self.layer.ws.tree_version;
+    if (self.remotes.pollWsl(self.allocator, self.process.io, self.layer.frame.dock.isActive(.remote) or self.overlay.mode == .search) catch false) {
+        if (self.overlay.mode == .search) self.overlay.filter(&self.layer.ws);
+        self.layer.search_panel.refresh_pending = true;
+        self.desk.invalidate();
+    }
     if (self.layer.visuals.classes.poll() or self.layer.visuals.memory.poll(now)) self.desk.invalidate();
     if (self.layer.frame.dock.isActive(.graph) and self.layer.visuals.markdown.poll(now)) self.desk.invalidate();
     if (self.layer.frame.dock.isActive(.browser) and self.layer.thumbnails.poll(now)) self.desk.invalidate();
@@ -448,7 +455,15 @@ fn tick(self: *Self, now: f32) !void {
         };
         if (git_changed and git_visible) self.desk.invalidate();
         layer.git_ui.update(self, layer, old_status != layer.git.status(), api.GetTickCount64()) catch |err| self.layerError(layer, err);
-        const show_blame = self.editor_options.line_blame and layer == self.layer and !self.deck.open and layer.ws.remote() == null and !layer.git.mutating();
+        const git_ready = layer == self.layer and !self.deck.open and layer.ws.remote() == null and !layer.git.mutating();
+        if (git_ready) {
+            const git_now = api.GetTickCount64();
+            for (layer.ws.tabs.items, 0..) |*doc, i| {
+                if (!layer.frame.dock.isActive(.doc(i))) continue;
+                if (doc.git_lines.poll(self.process.io, self.process.environ_map, doc, git_now) catch false) self.desk.invalidate();
+            }
+        }
+        const show_blame = self.editor_options.line_blame and git_ready;
         if (layer.blame.poll(self.process.io, self.process.environ_map, if (show_blame) layer.ws.doc() else null, api.GetTickCount64()) catch false)
             self.desk.invalidate();
         self.configureIndent(layer.ws.doc());
@@ -899,6 +914,30 @@ pub fn act(self: *Self, action: Action) anyerror!void {
         },
         .remote_select, .remote_open, .remote_shell, .remote_tunnel, .remote_proxy, .remote_hit => try RemoteActions.action(self, action),
         .complete => |i| if (ws.remote() != null) try RemoteActions.action(self, action) else try self.layer.language.accept(doc, i),
+        .zig_detail => |key| {
+            const i = ws.findUid(key.uid) orelse return;
+            const source = &ws.tabs.items[i];
+            if (source.index.revision != source.revision) return;
+            if (key.row >= source.index.zig_notes.lines.items.len) return;
+            const note = source.index.zig_notes.at(source, key.row) orelse @import("../editor/zig_notes.zig").Line{};
+            const result = source.zig_preview.get(source, key.row);
+            if (note.end == 0 and result == null) return;
+            self.selectItem(.doc(i));
+            self.openOverlay(.language_info, self.controls.pointer);
+            const info = &self.overlay.info;
+            if (note.end > note.start) info.local(source, .{ .start = note.start, .end = note.end }) else info.clear();
+            if (result) |res| if (res.sample) |sample| {
+                info.reflection(source.text()[res.start..res.end], sample.details, sample.example_line);
+                return;
+            } else info.server(res.raw);
+            const trZig = @import("../strings.zig").tr;
+            if (info.signature().len == 0) info.server(source.line(key.row));
+            info.addNotes(switch (note.kind) {
+                .type_value => trZig(.zig_type),
+                .type_function => trZig(.zig_factory),
+                else => trZig(.zig_ct),
+            });
+        },
         .language_hit => |i| try Language.hit(self, i),
         .debug_item => |item| try DebugPanel.activate(self, item),
         .git => |item| try @import("git_panel.zig").act(self, item),
@@ -1060,7 +1099,8 @@ pub fn act(self: *Self, action: Action) anyerror!void {
             try ws.update();
             try self.layer.language.manager.refreshDiagnostics(ws, null);
         },
-        .problems_scroll => {},
+        .problems_scroll, .refactor_scroll => {},
+        .refactor_row => |i| try self.layer.refactor.visit(self, i),
         .output_scroll => {},
         .output_tab => |tab| self.layer.output.tab = tab,
         .copy_output => {
@@ -1262,6 +1302,8 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
         .remote_definition, .remote_completion => if (ws.remote() != null) try RemoteActions.execute(self, cmd) else try Language.request(self, if (cmd == .remote_definition) .definition else .completion),
         .language_hover => try Language.request(self, .hover),
         .language_references => try Language.request(self, .references),
+        .rename_symbol => @import("editor/rename.zig").show(self),
+        .rename_apply, .rename_cancel => try self.layer.refactor.action(self, cmd),
         .language_symbols => {
             self.openOverlay(.search, ui.none);
             overlay.scope = .symbols;
@@ -1449,7 +1491,7 @@ pub fn command(self: *Self, cmd: Command) anyerror!void {
         .terminal, .new_terminal, .new_cmd, .split_terminal, .next_terminal, .prev_terminal, .close_terminal => try Terminal.execute(self, cmd),
         .pause_metrics => self.monitor.pause(),
         .reset_metrics => self.monitor.clear(),
-        .explorer, .outline, .bookmarks, .details, .graph, .output, .problems, .reveal_file => {
+        .explorer, .outline, .bookmarks, .details, .graph, .output, .problems, .refactor, .reveal_file => {
             self.selectItem(if (cmd == .reveal_file) .browser else Item.fromCommand(cmd).?);
             if (cmd == .reveal_file) Browser.locate(&self.layer.browser, ws);
             if (cmd == .problems) self.layer.problems.scroll.offset = 0;

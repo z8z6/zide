@@ -9,6 +9,8 @@ const fmt = std.fmt.allocPrint;
 
 pub const Tools = struct {
     ssh: []const u8 = "ssh.exe",
+    wsl: []const u8 = "wsl.exe",
+    bin: []const u8 = "",
     config: ?[]const u8 = null,
     bridge: []const u8 = "",
     cwd: []const u8 = "",
@@ -39,6 +41,7 @@ pub const Connection = struct {
     pub fn argv(self: Connection, arena: Allocator, op: Operation) ![]const []const u8 {
         const p = self.profile;
         try p.validate();
+        if (p.wsl) return self.wslArgs(arena, op);
         var args: std.ArrayList([]const u8) = .empty;
         try args.append(arena, self.tools.ssh);
         if (self.tools.config) |file| try args.appendSlice(arena, &.{ "-F", file });
@@ -87,6 +90,27 @@ pub const Connection = struct {
         return args.items;
     }
 
+    fn wslArgs(self: Connection, a: Allocator, op: Operation) ![]const []const u8 {
+        const p = self.profile;
+        const root = p.workspace orelse "~";
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.appendSlice(a, &.{ self.tools.wsl, "--distribution", p.host, "--cd", if (op == .agent) self.tools.bin else root });
+        // WSL translates the Windows executable directory with its own mount
+        // settings. No shell interpolation, SSH server or remote install.
+        switch (op) {
+            .terminal => {},
+            .agent => {
+                if (!std.fs.path.isAbsoluteWindows(self.tools.bin)) return error.MissingWslAgent;
+                try args.appendSlice(a, &.{ "--exec", "./zide-agent-linux-x86_64", "--stdio" });
+            },
+            .zls => try args.appendSlice(a, &.{ "--exec", p.zls }),
+            .build => try args.appendSlice(a, &.{ "--exec", "zig", "build", "--summary", "all" }),
+            .check => |rel| try args.appendSlice(a, &.{ "--exec", "zig", "ast-check", try path.join(a, root, rel) }),
+            .sftp, .forward => return error.UnsupportedWslOperation,
+        }
+        return args.items;
+    }
+
     fn command(self: Connection, a: Allocator, op: Operation) !?[]const u8 {
         const p = self.profile;
         switch (op) {
@@ -121,6 +145,27 @@ pub const Connection = struct {
         return try fmt(a, "'{s}'", .{try std.mem.replaceOwned(u8, a, value, "'", "''")});
     }
 };
+
+test "WSL commands preserve Linux paths and bypass SSH configuration" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = Connection{ .profile = try profiles.quick("wsl://My Linux/home/开发 project"), .tools = .{ .bin = "E:\\My IDE" } };
+    try t.expect(try (profiles.Settings{ .default_proxy = "system" }).route(c.profile) == null);
+    const terminal = try c.argv(a, .terminal);
+    try t.expectEqualStrings("wsl.exe", terminal[0]);
+    try t.expectEqualStrings("My Linux", terminal[2]);
+    try t.expectEqualStrings("/home/开发 project", terminal[4]);
+    const agent = try c.argv(a, .agent);
+    try t.expectEqualStrings(c.tools.bin, agent[4]);
+    try t.expectEqualStrings("./zide-agent-linux-x86_64", agent[6]);
+    const check = try c.argv(a, .{ .check = "src/a b.zig" });
+    try t.expectEqualStrings("/home/开发 project/src/a b.zig", check[8]);
+    try t.expectError(error.UnsupportedWslOperation, c.argv(a, .sftp));
+    try t.expectError(error.InvalidProfile, profiles.quick("wsl://--help/project"));
+    try t.expectError(error.InvalidRemotePath, profiles.quick("wsl://Ubuntu/home/../tmp"));
+}
 
 test "argv keeps terminal interactive, file transport noninteractive and forwarding explicit" {
     const t = std.testing;

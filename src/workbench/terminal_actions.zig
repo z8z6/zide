@@ -53,7 +53,7 @@ pub fn connect(app: *App, c: Connection) !void {
     var arena = std.heap.ArenaAllocator.init(app.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const title = try std.fmt.allocPrint(a, "SSH · {s}", .{c.profile.name});
+    const title = try std.fmt.allocPrint(a, "{s} · {s}", .{ c.profile.transport(), c.profile.name });
     try app.layer.terminal.activate(app.allocator, c.tools.cwd, .{ .open = .{ .external = .{
         .title = title,
         .location = c.profile.workspace orelse c.profile.host,

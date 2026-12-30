@@ -137,6 +137,7 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
         .bookmarks => try layer.inspector.bookmarks(area, b, &layer.ws),
         .output => try layer.output.paint(area, b, &layer.ws, layer.panel_info.contains(.output)),
         .problems => try layer.problems.paint(area, b, &layer.ws, &layer.output.build),
+        .refactor => try layer.refactor.paint(area, b, &layer.ws),
         _ => editor: {
             const i = it.document().?;
             const source = &layer.ws.tabs.items[i];
@@ -187,6 +188,7 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
             else
                 null;
             const preedit = if (current and v.focused) app.window.ime.preview() else null;
+            v.alt_preview = v.zig_notes and app.surface.focused and preedit == null and app.alt_preview_held and api.GetKeyState(api.VK_CONTROL) >= 0;
             try v.paint(area, doc, &doc.index, &app.code_colors, debug, blame, preedit);
             if (c.interactive) layer.language.hover.observe(&layer.language.manager, app.surface.group, v, doc, app.controls.pointer);
             if (current and (v.caret.moving() or @abs(doc.goal_y - doc.scroll_y) > 0.05)) app.surface.live_until = @max(app.surface.live_until, c.time + 0.06);
@@ -219,6 +221,7 @@ fn configureChrome(app: *App, chrome: *Chrome, layer: *Layer) void {
     chrome.layer_count = app.layers.len;
     chrome.layer_tint = layer.tint(app.theme);
     chrome.remote_history = if (layer.hub.use_metrics and layer.hub.samples.len != 0) &layer.hub.samples else null;
+    chrome.remote_label = if (layer.ws.remote()) |r| r.connection.profile.transport() else "";
 }
 
 fn paintWorkspace(app: *App, c: ui.Canvas, layer: *Layer, chrome: *Chrome, dt: f32) !void {
@@ -397,7 +400,7 @@ pub fn redraw(app: *App, width: u32, height: u32, now: f32) !void {
                 .move, .group, .inactive => .arrow,
                 else => .hand,
             },
-            .block, .map, .vscroll, .hscroll, .output_scroll, .problems_scroll, .dismiss_select => .arrow,
+            .block, .map, .vscroll, .hscroll, .output_scroll, .problems_scroll, .refactor_scroll, .dismiss_select => .arrow,
             else => .hand,
         };
         if (!inspect_code and h.tip.len > 0 and app.controls.pressed == null and !app.layer.host.dragging() and now - app.controls.hover_at >= 0.65) {

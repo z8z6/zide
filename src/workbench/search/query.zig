@@ -19,7 +19,7 @@ pub fn collect(ws: *Workspace, scope: ui.Scope, q: []const u8, commands: anytype
     if (q.len > 0 and (scope == .all or scope == .actions)) if (registry) |profiles| {
         for (0..profiles.count()) |i| {
             const p = profiles.profile(i) catch continue;
-            if (ws.matching.find(p.name, q) != null or ws.matching.find(p.host, q) != null or ws.matching.equal(q, "ssh")) {
+            if (ws.matching.find(p.name, q) != null or ws.matching.find(p.host, q) != null or ws.matching.equal(q, p.transport())) {
                 out[count] = .{ .remote_open = i };
                 count += 1;
                 if (count == 32) break;

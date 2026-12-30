@@ -1,4 +1,3 @@
-const spirv = @import("std").spirv;
 const V2 = @Vector(2, f32);
 const V3 = @Vector(3, f32);
 const cool = V3{ 0.26, 0.66, 1 };
@@ -17,7 +16,6 @@ const sdf = @import("sdf.zig");
 const lighting = @import("lighting.zig");
 const Material = @import("material.zig").Material;
 const paint = quad.paint;
-const fragment_color = quad.color;
 
 fn incident(pixel: V2) lighting.Sample {
     const frame = paint.inverse_size_light_position;
@@ -44,32 +42,32 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     var rgb: @Vector(3, f32) = .{ rgba[0], rgba[1], rgba[2] };
     if (paint.material == @backingInt(Material.soft_fill)) {
         const geo = paint.center_half_size;
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         const falloff = V2{ paint.detail[0], paint.detail[1] } * @as(V2, @splat(paint.parameters[1]));
         const opacity = sdf.softCoverage(pixel - V2{ geo[0], geo[1] }, .{ geo[2], geo[3] }, falloff);
         if (paint.parameters[3] > 0) rgb = @import("matte.zig").panel(rgb, pixel, paint.parameters[3]);
-        fragment_color.* = .{ rgb[0], rgb[1], rgb[2], rgba[3] * opacity };
+        quad.write(.{ rgb[0], rgb[1], rgb[2], rgba[3] * opacity });
         return;
     }
     if (paint.material >= @backingInt(Material.fader_track) and paint.material <= @backingInt(Material.dial)) {
         const geo = paint.center_half_size;
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         const params = paint.parameters;
         const color = @import("hardware.zig").shade(paint.material, rgb, pixel, pixel - V2{ geo[0], geo[1] }, .{ geo[2], geo[3] }, paint.radius, params[1], params[2] > 0.5, params[3], paint.detail, onControl());
-        fragment_color.* = .{ color[0], color[1], color[2], rgba[3] * cornerCoverage() };
+        quad.write(.{ color[0], color[1], color[2], rgba[3] * cornerCoverage() });
         return;
     }
     if (paint.material == @backingInt(Material.matte_control)) {
         const geo = paint.center_half_size;
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         const params = paint.parameters;
         const lamp = if (paint.detail[0] < 0) incident(pixel) else onControl();
         const color = @import("matte.zig").control(rgb, pixel, pixel - V2{ geo[0], geo[1] }, .{ geo[2], geo[3] }, paint.radius, params[1], params[2] > 0.5, params[3], paint.detail, lamp);
-        fragment_color.* = .{ color[0], color[1], color[2], rgba[3] * cornerCoverage() };
+        quad.write(.{ color[0], color[1], color[2], rgba[3] * cornerCoverage() });
         return;
     }
     if (paint.material == @backingInt(Material.corner_mask)) {
-        fragment_color.* = .{ rgb[0], rgb[1], rgb[2], rgba[3] * (1 - cornerCoverage()) };
+        quad.write(.{ rgb[0], rgb[1], rgb[2], rgba[3] * (1 - cornerCoverage()) });
         return;
     }
     if (paint.material == @backingInt(Material.popup)) {
@@ -86,47 +84,49 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     }
     if (paint.material == 21 or paint.material == 22) {
         const geo = paint.center_half_size;
-        const p = V2{ spirv.frag_coord[0] - geo[0], spirv.frag_coord[1] - geo[1] };
+        const p = quad.pixel() - V2{ geo[0], geo[1] };
         const params = paint.parameters;
         const cap = @import("keycap.zig").shade(rgb, p, .{ geo[2], geo[3] }, paint.radius, params[1], params[2] > 0.5, params[3], paint.detail, paint.material == 22, onControl());
-        fragment_color.* = .{ cap[0], cap[1], cap[2], cap[3] * rgba[3] };
+        quad.write(.{ cap[0], cap[1], cap[2], cap[3] * rgba[3] });
         return;
     }
     if (paint.material == 23 or paint.material == 24) {
         const geo = paint.center_half_size;
-        const x = saturate((spirv.frag_coord[0] - geo[0]) / @max(1, 2 * geo[2]) + 0.5);
-        const y = saturate((spirv.frag_coord[1] - geo[1]) / @max(1, 2 * geo[3]) + 0.5);
+        const pixel = quad.pixel();
+        const x = saturate((pixel[0] - geo[0]) / @max(1, 2 * geo[2]) + 0.5);
+        const y = saturate((pixel[1] - geo[1]) / @max(1, 2 * geo[3]) + 0.5);
         const ramp = paint.material == 24;
         const h = 6 * (if (ramp) x else paint.parameters[3]);
         const pure = V3{ saturate(@abs(h - 3) - 1), saturate(2 - @abs(h - 2)), saturate(2 - @abs(h - 4)) };
         const srgb = if (ramp) pure else (k(1 - x) + pure * k(x)) * k(1 - y);
-        fragment_color.* = .{ linearChannel(srgb[0]), linearChannel(srgb[1]), linearChannel(srgb[2]), rgba[3] * cornerCoverage() };
+        quad.write(.{ linearChannel(srgb[0]), linearChannel(srgb[1]), linearChannel(srgb[2]), rgba[3] * cornerCoverage() });
         return;
     }
     if (paint.material == @backingInt(Material.matte)) {
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         const matte = @import("matte.zig");
         const geo = paint.center_half_size;
         const pale = paint.parameters[2] > 0.5;
         const lamp = incident(pixel);
         const powder = matte.coating(rgb, pixel, paint.parameters[3], lamp, pale, 1);
         const color = matte.edgeLight(powder, lamp, pixel - V2{ geo[0], geo[1] }, .{ geo[2], geo[3] }, paint.radius, paint.parameters[1], pale);
-        fragment_color.* = .{ color[0], color[1], color[2], rgba[3] * cornerCoverage() };
+        quad.write(.{ color[0], color[1], color[2], rgba[3] * cornerCoverage() });
         return;
     }
     if (paint.material == @backingInt(Material.button_cap)) {
         const geo = paint.center_half_size;
-        const p = V2{ spirv.frag_coord[0] - geo[0], spirv.frag_coord[1] - geo[1] };
+        const pixel = quad.pixel();
+        const p = pixel - V2{ geo[0], geo[1] };
         const params = paint.parameters;
         const lamp = onControl();
-        const powder = @import("matte.zig").coating(rgb, .{ spirv.frag_coord[0], spirv.frag_coord[1] }, 0.49 * params[3], lamp, params[2] > 0.5, 0.77 - 0.46 * paint.detail[1]);
+        const powder = @import("matte.zig").coating(rgb, pixel, 0.49 * params[3], lamp, params[2] > 0.5, 0.77 - 0.46 * paint.detail[1]);
         const cap = @import("matte.zig").button(powder, p, .{ geo[2], geo[3] }, paint.radius, params[1], params[2] > 0.5, params[3], paint.detail, lamp);
-        fragment_color.* = .{ cap[0], cap[1], cap[2], cap[3] * rgba[3] };
+        quad.write(.{ cap[0], cap[1], cap[2], cap[3] * rgba[3] });
         return;
     }
     const vertical = paint.material == @backingInt(Material.vertical_cable);
     if (paint.material >= 16 and !vertical) {
-        fragment_color.* = .{ rgba[0], rgba[1], rgba[2], rgba[3] * geometryCoverage() };
+        quad.write(.{ rgba[0], rgba[1], rgba[2], rgba[3] * geometryCoverage() });
         return;
     }
     var coverage = cornerCoverage();
@@ -134,7 +134,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const params = paint.parameters;
         const geometry = paint.center_half_size;
         const scale = params[1];
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         const screen = pixel / @as(V2, @splat(scale));
         const local = (pixel - V2{ geometry[0] - geometry[2], geometry[1] - geometry[3] }) / @as(V2, @splat(scale));
         const size = V2{ geometry[2] * 2, geometry[3] * 2 } / @as(V2, @splat(scale));
@@ -298,12 +298,12 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     } else if (paint.material != 0) {
         const frame = paint.inverse_size_light_position;
         const inverse_size: @Vector(2, f32) = .{ frame[0], frame[1] };
-        const uv = @as(@Vector(2, f32), .{ spirv.frag_coord[0], spirv.frag_coord[1] }) * inverse_size;
+        const uv = quad.pixel() * inverse_size;
         const delta = uv - @as(@Vector(2, f32), .{ frame[2], frame[3] });
         const falloff = 1 / (1 + 9 * (delta[0] * delta[0] + delta[1] * delta[1]));
         rgb *= @as(@Vector(3, f32), @splat(1 + paint.light_strength * (falloff - 0.34)));
     }
-    fragment_color.* = .{ rgb[0], rgb[1], rgb[2], rgba[3] * coverage };
+    quad.write(.{ rgb[0], rgb[1], rgb[2], rgba[3] * coverage });
 }
 
 fn cross(a: V2, b: V2) f32 {
@@ -320,7 +320,7 @@ fn geometryCoverage() f32 {
     const geo = paint.center_half_size;
     const origin = V2{ geo[0], geo[1] };
     const scale = paint.parameters[1];
-    const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+    const pixel = quad.pixel();
     const p = pixel - origin;
     const t = paint.detail;
     const a = V2{ t[0], t[1] };
@@ -369,7 +369,7 @@ fn linearChannel(x: f32) f32 {
 fn cornerCoverage() f32 {
     if (paint.radius <= 0) return 1;
     const geo = paint.center_half_size;
-    const p = V2{ spirv.frag_coord[0] - geo[0], spirv.frag_coord[1] - geo[1] };
+    const p = quad.pixel() - V2{ geo[0], geo[1] };
     return saturate(0.5 - sdf.rounded(p, .{ geo[2], geo[3] }, paint.radius));
 }
 
@@ -377,7 +377,7 @@ fn cornerCoverage() f32 {
 /// the scene. The shadow and the fill share one clipped draw call.
 fn popup(base: V3, opacity: f32) void {
     const geo = paint.center_half_size;
-    const p = V2{ spirv.frag_coord[0] - geo[0], spirv.frag_coord[1] - geo[1] };
+    const p = quad.pixel() - V2{ geo[0], geo[1] };
     const half = V2{ geo[2], geo[3] };
     const distance = sdf.rounded(p, half, paint.radius);
     const coverage = saturate(0.5 - distance);
@@ -394,9 +394,9 @@ fn popup(base: V3, opacity: f32) void {
     const trim: f32 = if (pale) -0.24 else 0.059;
     var surface = base + k(trim * saturate(distance + 1.5));
     if (paint.detail[0] > 0 and coverage > 0) {
-        const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+        const pixel = quad.pixel();
         surface = @import("matte.zig").menu(base, pixel, p, half, distance, scale, pale, paint.detail[0], paint.detail[1], incident(pixel));
     }
     const rgb = surface * k(coverage / @max(0.00001, alpha));
-    fragment_color.* = .{ rgb[0], rgb[1], rgb[2], opacity * alpha };
+    quad.write(.{ rgb[0], rgb[1], rgb[2], opacity * alpha });
 }

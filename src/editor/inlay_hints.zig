@@ -14,6 +14,7 @@ pub const Item = struct {
     cells: usize,
     len: u8,
     kind: Inlay.Kind = .parameter,
+    zig_note: bool = false,
     label: [Inlay.max_label]u8 = @splat(0),
 
     pub fn text(self: *const Item) []const u8 {
@@ -22,6 +23,7 @@ pub const Item = struct {
 
     pub fn width(self: *const Item, wrap: usize) usize {
         if (wrap == 0) return self.cells;
+        if (self.zig_note and wrap >= 9) return @min(self.cells, wrap / 3);
         // Leave room for the source, continuation indentation and a fold badge.
         return if (self.cells <= wrap / 3) self.cells else 0;
     }

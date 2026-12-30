@@ -18,7 +18,8 @@ const number = wire.number;
 const Client = @This();
 
 const Formatting = @import("../format/edits.zig");
-pub const Action = enum { completion, definition, counterpart, declaration, implementation, hover, references, symbols, formatting };
+pub const Action = enum { completion, definition, counterpart, declaration, implementation, hover, references, symbols, formatting, rename };
+const Rename = @import("rename.zig");
 pub const Target = struct {
     uid: u64,
     revision: u64,
@@ -60,6 +61,7 @@ pub const Command = union(enum) {
     hints: HintRequest,
     cancel_hints,
     inspect: Target,
+    evaluate: Target,
     cancel_inspect,
     update: Snapshot,
     close: u64,
@@ -87,7 +89,9 @@ pub const Answer = union(enum) {
     definition: wire.Location,
     hover: []const u8,
     inspection: []const u8,
+    evaluation: []const u8,
     formatting: []const u8,
+    rename: []const Rename.Edit,
     references: []const Hit,
     symbols: []const Hit,
     failure: anyerror,
@@ -153,15 +157,17 @@ const Background = struct {
     result: *Result,
     list: Inlay.List = .empty,
 };
-const Route = enum { standard, document_symbols, document_links };
+const Route = enum { standard, document_symbols, document_links, rename_check };
 const Pending = struct {
     id: i64,
     request: Request,
     started: i64,
     route: Route,
+    references: []const u8 = "",
 
     fn release(self: Pending, a: Allocator) void {
-        if (self.route == .document_symbols) a.free(self.request.query);
+        if (self.route == .document_symbols or self.request.action == .rename) a.free(self.request.query);
+        a.free(self.references);
     }
 };
 pub const Progress = struct {
@@ -180,6 +186,7 @@ open: std.ArrayList(Open) = .empty,
 pending: ?Pending = null,
 background: ?Background = null,
 inspection: ?struct { id: i64, target: Target, started: i64 } = null,
+evaluation: ?struct { id: i64, target: Target } = null,
 inlay: bool = false,
 signatures: bool = false,
 providers: documents.Providers = .{},
@@ -258,12 +265,13 @@ fn configuration(self: *Client, tmp: Allocator) !Value {
 pub fn initialize(self: *Client, tmp: Allocator) !void {
     const caps = .{
         .general = .{ .positionEncodings = .{"utf-16"} },
-        .workspace = .{ .workspaceFolders = true, .configuration = true, .inlayHint = .{ .refreshSupport = true }, .diagnostics = .{ .refreshSupport = true }, .semanticTokens = .{ .refreshSupport = true } },
+        .workspace = .{ .workspaceFolders = true, .workspaceEdit = .{ .documentChanges = true }, .configuration = true, .inlayHint = .{ .refreshSupport = true }, .diagnostics = .{ .refreshSupport = true }, .semanticTokens = .{ .refreshSupport = true } },
         .window = .{ .workDoneProgress = true },
         .textDocument = .{
             .semanticTokens = Tokens.capabilities,
             .inlayHint = .{ .dynamicRegistration = false },
             .formatting = .{ .dynamicRegistration = false },
+            .rename = .{ .dynamicRegistration = false },
             .signatureHelp = .{ .signatureInformation = .{ .parameterInformation = .{ .labelOffsetSupport = true } } },
             .completion = .{
                 .completionItem = .{ .snippetSupport = self.kind == .css or self.kind == .html, .insertReplaceSupport = true },
@@ -424,15 +432,16 @@ pub fn cancelInspection(self: *Client, tmp: Allocator) !void {
     try self.pipe.notify(tmp, "$/cancelRequest", .{ .id = p.id });
 }
 
-fn inspect(self: *Client, tmp: Allocator, target: Target) !void {
-    try self.cancelInspection(tmp);
-    if (!self.providers.hover) return self.reply(target, .{ .inspection = "" });
-    const doc = self.open.items[self.find(target.uid) orelse return];
-    if (doc.revision != target.revision or target.offset >= doc.text.len) return;
+fn inspect(self: *Client, tmp: Allocator, target: Target, evaluation: bool) !void {
+    if (!evaluation) try self.cancelInspection(tmp);
+    const empty: Answer = if (evaluation) .{ .evaluation = "" } else .{ .inspection = "" };
+    if (!self.providers.hover) return self.reply(target, empty);
+    const doc = self.open.items[self.find(target.uid) orelse return self.reply(target, empty)];
+    if (doc.revision != target.revision or target.offset >= doc.text.len) return self.reply(target, empty);
     const pos = try wire.position(doc.text, target.offset);
     self.sequence += 1;
     try self.pipe.request(tmp, self.sequence, "textDocument/hover", .{ .textDocument = .{ .uri = doc.uri }, .position = pos });
-    self.inspection = .{ .id = self.sequence, .target = target, .started = Io.Clock.awake.now(self.pipe.io).toMilliseconds() };
+    if (evaluation) self.evaluation = .{ .id = self.sequence, .target = target } else self.inspection = .{ .id = self.sequence, .target = target, .started = Io.Clock.awake.now(self.pipe.io).toMilliseconds() };
 }
 
 // A session may serve several visible documents. Each one owns one semantic
@@ -585,7 +594,8 @@ pub fn command(self: *Client, tmp: Allocator, cmd: Command) !void {
         .semantic => |req| try self.beginSemantic(tmp, req),
         .hints => |req| try self.beginHints(tmp, req),
         .cancel_hints => try self.cancelHints(tmp),
-        .inspect => |target| try self.inspect(tmp, target),
+        .inspect => |target| try self.inspect(tmp, target, false),
+        .evaluate => |target| try self.inspect(tmp, target, true),
         .cancel_inspect => try self.cancelInspection(tmp),
         .update => |snapshot| try self.sendSnapshot(tmp, snapshot),
         .close => |uid| try self.close(tmp, uid),
@@ -618,7 +628,11 @@ pub fn command(self: *Client, tmp: Allocator, cmd: Command) !void {
                         try self.pipe.request(tmp, id, "workspace/symbol", .{ .query = request.query });
                     } else return self.reply(target, .{ .symbols = &.{} });
                 },
-                .references => {
+                .references, .rename => {
+                    if (request.action == .rename) {
+                        if (!caps.rename or !caps.references) return self.fail(target, error.RenameUnsupported);
+                        route = .rename_check;
+                    }
                     if (!caps.references) return self.reply(target, .{ .references = &.{} });
                     try self.pipe.request(tmp, id, "textDocument/references", .{ .textDocument = td, .position = pos, .context = .{ .includeDeclaration = true } });
                 },
@@ -638,8 +652,8 @@ pub fn command(self: *Client, tmp: Allocator, cmd: Command) !void {
                     }
                 },
             }
-            // Keep only the query needed for local filtering after this command's arena goes away.
-            const query = if (route == .document_symbols) try self.a.dupe(u8, request.query) else "";
+            // Symbol filtering and the second phase of rename outlive the command arena.
+            const query = if (route == .document_symbols or route == .rename_check) try self.a.dupe(u8, request.query) else "";
             self.pending = .{ .id = id, .request = .{ .action = request.action, .target = target, .query = query, .matching = request.matching }, .started = Io.Clock.awake.now(self.pipe.io).toMilliseconds(), .route = route };
         },
     }
@@ -734,6 +748,7 @@ fn parseAnswer(a: Allocator, pending: Pending, doc: Open, result: Value) !Answer
         .document_symbols => return .{ .symbols = try navigation.documentSymbols(a, doc.path, request.query, result) },
         .document_links => return .{ .definition = try navigation.definitionAtLink(a, try wire.position(doc.text, request.target.offset), result) },
         .standard => {},
+        .rename_check => unreachable,
     }
     return switch (request.action) {
         .completion => blk: {
@@ -746,6 +761,7 @@ fn parseAnswer(a: Allocator, pending: Pending, doc: Open, result: Value) !Answer
         .references, .counterpart, .declaration, .implementation => .{ .references = try locations(a, result, false) },
         .symbols => .{ .symbols = try locations(a, result, true) },
         .formatting => .{ .formatting = try Formatting.apply(a, doc.text, result, 4 * 1024 * 1024) },
+        .rename => unreachable,
     };
 }
 
@@ -768,6 +784,11 @@ pub fn receive(self: *Client, frame: *transport.Frame) !void {
     if (self.background) |p| if (id.integer == p.id) {
         const result = get(body, "result") orelse return self.finishHints(null);
         return self.receiveHint(tmp, result);
+    };
+    if (self.evaluation) |p| if (id.integer == p.id) {
+        self.evaluation = null;
+        const value = hoverText(tmp, get(body, "result") orelse .null) catch "";
+        return self.reply(p.target, .{ .evaluation = value });
     };
     if (self.inspection) |p| if (id.integer == p.id) {
         self.inspection = null;
@@ -805,6 +826,23 @@ pub fn receive(self: *Client, frame: *transport.Frame) !void {
     const doc = self.open.items[i];
     if (doc.revision != target.revision) return;
     const result = get(body, "result") orelse return self.fail(target, error.LanguageServerError);
+    if (pending.route == .rename_check) {
+        if (result != .array or result.array.items.len == 0) return self.fail(target, error.NoRenameReferences);
+        const refs = try std.json.Stringify.valueAlloc(self.a, result, .{});
+        errdefer self.a.free(refs);
+        var next = pending.request;
+        next.query = try self.a.dupe(u8, pending.request.query);
+        errdefer self.a.free(next.query);
+        self.sequence += 1;
+        try self.pipe.request(tmp, self.sequence, "textDocument/rename", .{ .textDocument = .{ .uri = doc.uri }, .position = try wire.position(doc.text, target.offset), .newName = next.query });
+        self.pending = .{ .id = self.sequence, .request = next, .route = .standard, .references = refs, .started = pending.started };
+        return;
+    }
+    if (pending.request.action == .rename) {
+        const refs = try std.json.parseFromSliceLeaky(Value, tmp, pending.references, .{});
+        const edits = Rename.parse(tmp, result, refs, pending.request.query, self.open.items) catch |err| return self.fail(target, err);
+        return self.reply(target, .{ .rename = edits });
+    }
     // Only the selected, bounded payload crosses the worker/UI boundary.
     const answer = parseAnswer(tmp, pending, doc, result) catch |err| {
         if (err == error.NoDefinition and pending.request.action == .definition and self.kind == .clangd and server.Language.isHeader(doc.path)) {
@@ -846,8 +884,18 @@ fn copyAnswer(a: Allocator, answer: Answer) !Answer {
         },
         .definition => |loc| return .{ .definition = .{ .position = loc.position, .path = try a.dupe(u8, loc.path) } },
         .hover => |str| return .{ .hover = try a.dupe(u8, str) },
+        .evaluation => |str| return .{ .evaluation = try a.dupe(u8, str) },
         .inspection => |str| return .{ .inspection = try a.dupe(u8, str) },
         .formatting => |str| return .{ .formatting = try a.dupe(u8, str) },
+        .rename => |edits| {
+            const copy = try a.dupe(Rename.Edit, edits);
+            var path: []const u8 = "";
+            for (copy) |*edit| {
+                if (!std.mem.eql(u8, path, edit.path)) path = try a.dupe(u8, edit.path);
+                edit.path = path;
+            }
+            return .{ .rename = copy };
+        },
         .symbols, .references => {
             const symbols = answer == .symbols;
             const hits = try a.dupe(Hit, if (symbols) answer.symbols else answer.references);

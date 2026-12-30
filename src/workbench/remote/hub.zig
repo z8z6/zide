@@ -44,7 +44,7 @@ pub fn paint(self: *Hub, c: Canvas, b: ui.Rect, registry: *const Registry, remot
     try c.fill(rect(b.x, b.y, b.width, 34), colors.bar, 0);
     if (b.width > 204) {
         try c.icon(rect(x, b.y, 24, 34), .server, 16, c.list.theme.iconColor(.server));
-        try c.strong(rect(x + 28, b.y, b.width - 153, 34), "SSH", 12.2, colors.ink);
+        try c.strong(rect(x + 28, b.y, b.width - 153, 34), if (remote) |r| r.connection.profile.transport() else "SSH / WSL", 12.2, colors.ink);
     }
     try c.flatTool(rect(end - 102, b.y + 4, 24, 26), .cmd(.remote_quick), .server, translate(.quick_connect_without_saving), false);
     try c.flatTool(rect(end - 76, b.y + 4, 24, 26), .cmd(.remote_add), .plus, translate(.add_connection), false);
@@ -56,14 +56,16 @@ pub fn paint(self: *Hub, c: Canvas, b: ui.Rect, registry: *const Registry, remot
     } else if (self.page != .proxies) {
         self.page = .servers;
     }
-    const tabs: f32 = if (remote != null) 4 else 2;
+    const wsl = if (remote) |r| r.connection.profile.wsl else false;
+    if (wsl and self.page == .ports) self.page = .servers;
+    const tabs: f32 = if (wsl) 3 else if (remote != null) 4 else 2;
     const add = self.page == .ports or self.page == .proxies;
     const w = @min((b.width - (if (add) @as(f32, 48) else 22)) / tabs, 90);
     try button(c, rect(x, y, w, 24), .remote_servers, translate(.hosts), self.page == .servers);
     try button(c, rect(x + w + 2, y, w, 24), .remote_proxies, translate(.proxies), self.page == .proxies);
     if (remote != null) {
-        try button(c, rect(x + 2 * w + 4, y, w, 24), .remote_ports, translate(.ports), self.page == .ports);
-        try button(c, rect(x + 3 * w + 6, y, w, 24), .remote_matches, translate(.results), self.page == .matches);
+        if (!wsl) try button(c, rect(x + 2 * w + 4, y, w, 24), .remote_ports, translate(.ports), self.page == .ports);
+        try button(c, rect(x + (tabs - 1) * (w + 2), y, w, 24), .remote_matches, translate(.results), self.page == .matches);
     }
     if (add) try c.tool(rect(end - 24, y, 24, 24), .cmd(if (self.page == .ports) .remote_forward else .remote_proxy_add), .plus, if (self.page == .ports) translate(.add_forwarding_rule_to_this_layer) else translate(.add_proxy), false);
     y += 30;
@@ -96,7 +98,7 @@ fn status(c: Canvas, r: ui.Rect, client: *Remote, height: f32) !f32 {
     try c.tool(rect(right(r) - 27, y, 26, 26), .cmd(if (active) .remote_disconnect else .remote_reconnect), if (active) .stop else .refresh, if (active) translate(.disconnect_files_and_stop_port_forwarding) else translate(.reconnect), false);
     y += 27;
     if (height < 163) return y + 3;
-    const route = if (client.connection.proxy) |proxy| proxy.id else if (p.jump != null) "Jump" else "SSH";
+    const route = if (client.connection.proxy) |proxy| proxy.id else if (p.jump != null) "Jump" else p.transport();
     const mode = if (p.mode == .agent) "Agent" else "SFTP";
     const caption = if (client.active()) |op|
         try c.format("{s}   ·   {s}…", .{ mode, @tagName(op) })
@@ -167,8 +169,8 @@ fn servers(self: *Hub, c: Canvas, b: ui.Rect, registry: *const Registry) !void {
         const w = @max(1, r.width - 95);
         try c.strong(rect(r.x + 36, r.y + 2, w, 21), p.name, 12.3, ui.mix(colors.sub, colors.ink, 0.7 + heat * 0.3));
         const route = try registry.settings.route(p);
-        const hint = if (route) |proxy| proxy.id else if (p.jump != null) "Jump" else if (i >= registry.settings.connections.len) "SSH config" else "SSH";
-        try c.label(rect(r.x + 36, r.y + 21, w, 18), try c.format("{s}   ·   {s}", .{ hint, p.workspace orelse p.host }), 11.1, colors.muted);
+        const hint = if (p.wsl) "WSL" else if (route) |proxy| proxy.id else if (p.jump != null) "Jump" else if (i >= registry.settings.connections.len) "SSH config" else "SSH";
+        try c.label(rect(r.x + 36, r.y + 21, w, 18), try c.format("{s}   ·   {s}", .{ hint, p.workspace orelse if (p.wsl) "~" else p.host }), 11.1, colors.muted);
         try c.tool(rect(right(r) - 56, r.y + 8, 26, 26), .{ .remote_shell = i }, .terminal, translate(.open_interactive_ssh_terminal), false);
         try c.tool(rect(right(r) - 28, r.y + 8, 26, 26), .{ .remote_open = i }, .folder_open, translate(.open_remote_layer), false);
     }

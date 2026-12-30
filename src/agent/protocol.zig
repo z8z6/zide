@@ -7,7 +7,7 @@ pub const version: u16 = 1;
 pub const max_frame = 26 * 1024 * 1024;
 pub const Request = struct {
     version: u16 = version_number,
-    op: enum { hello, index, read, save, rename, delete, mkdir, search, stats },
+    op: enum { hello, index, read, save, rename, delete, mkdir, search, stats, browse },
     path: []const u8 = "",
     value: []const u8 = "",
     patch: ?Patch = null,

@@ -21,7 +21,7 @@ const alpha = ui.alpha;
 const Overlay = @This();
 
 const Search = @import("search/query.zig");
-pub const Mode = enum { none, search, main, file, edit, view, build, more, panel, layout, dock, tabs, quick, commands, find, go_to, rename_view, notifications, context, remote_input, completion, language_info, references, format_input, target_pick, variant_pick, link_pick, build_pick };
+pub const Mode = enum { none, search, main, file, edit, view, build, more, panel, layout, dock, tabs, quick, commands, find, go_to, rename_view, rename_symbol, rename_wait, notifications, context, remote_input, completion, language_info, references, format_input, target_pick, variant_pick, link_pick, build_pick };
 pub const Prompt = enum {
     quick,
     add,
@@ -71,6 +71,7 @@ prompt: Prompt = .quick,
 format_prompt: @import("preferences/format_panel.zig").Prompt = .{},
 rename_from: [4096]u8 = undefined,
 rename_len: usize = 0,
+rename_ticket: u64 = 0,
 choices: []const @import("../lsp/protocol.zig").Completion = &.{},
 info: @import("../editor/inspection.zig") = .{},
 language_hits: []const @import("../lsp/client.zig").Hit = &.{},
@@ -110,6 +111,7 @@ pub fn targetMenu(self: *const Overlay) bool {
     };
 }
 pub fn input(self: *const Overlay) bool {
+    if (self.mode == .rename_symbol) return true;
     return self.mode == .references or self.mode == .remote_input or self.mode == .format_input or self.mode == .search or self.mode == .tabs or self.mode == .quick or self.mode == .commands or self.mode == .go_to or self.mode == .rename_view or self.mode == .find;
 }
 pub fn value(self: *const Overlay) []const u8 {
@@ -138,6 +140,7 @@ pub fn show(self: *Overlay, mode: Mode, origin: ui.Point, time: f32, ws: *Worksp
     self.filter(ws);
 }
 pub fn close(self: *Overlay) void {
+    self.rename_ticket = 0;
     self.mode = .none;
     self.toolbar.close();
     self.choices = &.{};
@@ -257,7 +260,7 @@ pub fn paint(self: *Overlay, c: Canvas, frame: *Frame, chrome: *Chrome, ws: *Wor
         c.controls.modal();
         if (self.mode == .completion or self.mode == .language_info) view.textCaret(c, ws.doc());
         _ = try c.hit(c.clip, .cmd(.dismiss), "");
-        if (self.input()) {
+        if (self.input() or self.mode == .rename_wait) {
             const dim: f32 = if (c.list.theme == .light) 0.23 else if (self.hasPalette()) 0.35 else 0.44;
             try c.fill(c.clip, alpha(rgb(0x02050a), dim * p), 0);
         }
@@ -265,16 +268,17 @@ pub fn paint(self: *Overlay, c: Canvas, frame: *Frame, chrome: *Chrome, ws: *Wor
     if (self.hasPalette()) return self.palette(c, ws, p);
     switch (self.mode) {
         .format_input => self.bounds = try self.format_prompt.paint(c),
-        .rename_view, .remote_input => {
+        .rename_symbol, .rename_wait, .rename_view, .remote_input => {
+            const symbol = self.mode == .rename_symbol or self.mode == .rename_wait;
             const remote = self.mode == .remote_input;
             const b = ui.mid(c.clip, @min(if (remote) @as(f32, 540) else 400, c.clip.width - 24), 100);
             self.bounds = b;
             try c.popup(b);
             _ = try c.hit(b, .block, "");
-            try c.strong(rect(b.x + 17, b.y + 8, b.width - 35, 24), if (remote) self.prompt.title() else translate(.rename_current_view), 13, colors.ink);
-            try self.inputField(c, rect(b.x + 17, b.y + 31, b.width - 34, 37), if (remote) self.prompt.hint() else translate(.enter_a_view_name));
+            try c.strong(rect(b.x + 17, b.y + 8, b.width - 35, 24), if (symbol) translate(.rename_symbol) else if (remote) self.prompt.title() else translate(.rename_current_view), 13, colors.ink);
+            try self.inputField(c, rect(b.x + 17, b.y + 31, b.width - 34, 37), if (symbol) translate(.symbol_new_name) else if (remote) self.prompt.hint() else translate(.enter_a_view_name));
             try c.hline(b.x + 12, b.y + 67, b.width - 24, colors.line);
-            try c.label(rect(b.x + 17, b.y + 69, b.width - 34, 25), translate(.enter_confirm_esc_cancel), 11.7, colors.sub);
+            try c.label(rect(b.x + 17, b.y + 69, b.width - 34, 25), if (self.mode == .rename_wait) translate(.rename_checking) else if (symbol) translate(.rename_enter_preview) else translate(.enter_confirm_esc_cancel), 11.7, colors.sub);
         },
         .completion => try self.completionMenu(c),
         .language_info => try self.infoCard(c, info_style),
@@ -434,7 +438,7 @@ fn palette(self: *Overlay, c: Canvas, ws: *Workspace, reveal: f32) !void {
                 const profile = (self.registry orelse continue).profile(idx) catch continue;
                 try c.icon(rect(row.x + 8, row.y, 24, row.height), .server, 16, c.list.theme.iconColor(.server));
                 try c.strong(rect(row.x + 40, row.y, row.width - 120, row.height), profile.name, 12.7, colors.ink);
-                try c.label(rect(right(row) - 67, row.y, 60, row.height), "SSH", 11.6, colors.sub);
+                try c.label(rect(right(row) - 67, row.y, 60, row.height), profile.transport(), 11.6, colors.sub);
             },
             .command => |cmd| {
                 const slot = Toolbar.commandIndex(cmd) orelse continue;

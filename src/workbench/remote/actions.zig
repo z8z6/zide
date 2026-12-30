@@ -142,6 +142,7 @@ pub fn submitPrompt(app: *App) !void {
         },
         .forward => {
             const r = ws.remote() orelse return error.RemoteRequired;
+            if (r.connection.profile.wsl) return error.UnsupportedWslOperation;
             try r.addForward(try profiles.Forward.parse(input));
             show(app, .ports);
             layer.hub.first = r.rules.len - 1;
@@ -152,7 +153,7 @@ pub fn submitPrompt(app: *App) !void {
             if (kind == .add) {
                 try store(app, .{ .connection = p });
                 show(app, .servers);
-                app.tell(false, "已保存 SSH 连接", .{});
+                app.tell(false, "已保存远程连接", .{});
             } else try connect(app, p);
         },
         else => {
@@ -250,6 +251,7 @@ pub fn execute(app: *App, cmd: ui.Command) !void {
     }
     const remote = ws.remote() orelse return error.RemoteRequired;
     const doc = ws.doc();
+    if (remote.connection.profile.wsl and (cmd == .remote_ports or cmd == .remote_forward)) return error.UnsupportedWslOperation;
     switch (cmd) {
         .remote_ports => show(app, .ports),
         .remote_forward => prompt(app, .forward, ""),

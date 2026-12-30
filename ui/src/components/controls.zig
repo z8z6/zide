@@ -261,7 +261,7 @@ pub fn Toolkit(comptime Action: type) type {
                 return c.list.theme.tone(dark_rgb, light_rgb);
             }
 
-            /// Project a run of text, icons, plots and flat fills. Passing null
+            /// Project a run of text, icons, plots and material surfaces. Passing null
             /// restores the normal projection for subsequent draw commands.
             pub fn face(c: Canvas, projection: ?@import("roller.zig").Face) !void {
                 try c.list.append(.{ .bounds = c.clip, .clip = c.clip, .paint = .{ .face = projection } });

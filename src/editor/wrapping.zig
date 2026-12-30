@@ -97,7 +97,7 @@ pub fn deinit(self: *Layout, a: std.mem.Allocator) void {
 }
 
 pub fn valid(self: *const Layout, doc: *const Doc) bool {
-    return self.revision == doc.revision and self.generation == doc.index.folds.generation and self.hint_generation == doc.inlay_hints.generation;
+    return self.revision == doc.revision and self.generation == doc.index.folds.generation and self.hint_generation == doc.visualHints().generation;
 }
 
 fn active(self: *const Layout, doc: *const Doc) []const Break {
@@ -116,10 +116,10 @@ pub fn update(self: *Layout, doc: *const Doc, width: usize) !void {
     self.unwrapped_extent = null;
     self.width = width;
     self.generation = doc.index.folds.generation;
-    self.hint_generation = doc.inlay_hints.generation;
+    self.hint_generation = doc.visualHints().generation;
     self.breaks.clearRetainingCapacity();
     const folded = doc.index.folds.spans.items.len != 0;
-    const hints = doc.inlay_hints.active(doc.revision);
+    const hints = doc.visualHints().active(doc.revision);
     if (width > 0 and (doc.index.max_columns > width or folded or hints.len > 0)) {
         var next: usize = 0;
         for (doc.index.mini.items, 0..) |m, row| {
@@ -256,7 +256,7 @@ pub fn line(self: *const Layout, doc: *const Doc, visual_row: usize) Line {
     const next = if (lo < items.len and items[lo].row == row) items[lo] else null;
     const start = if (previous) |b| b.byte else 0;
     const end = if (next) |b| b.byte else bytes.len;
-    var hints = doc.inlay_hints.line(doc.revision, row);
+    var hints = doc.visualHints().line(doc.revision, row);
     while (hints.len > 0 and hints[0].beforeBreak(start)) hints = hints[1..];
     while (hints.len > 0 and !hints[hints.len - 1].beforeBreak(end)) hints = hints[0 .. hints.len - 1];
     const left = if (previous) |b| b.column else 0;

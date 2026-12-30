@@ -3,7 +3,7 @@ const Vulkan = @import("vulkan");
 const vk = Vulkan.api;
 const TextCache = @import("text_cache.zig");
 const Draw = @import("zide_ui").Draw;
-const Rect = @import("zide_ui").layout.Rect;
+const pixelScissor = TextCache.pixelScissor;
 const PostProcess = @import("post_process.zig");
 
 const Renderer = @This();
@@ -101,6 +101,8 @@ fn updatePipelines(self: *Renderer, format: vk.VkFormat) !void {
     const rectangle = try Vulkan.Pipeline.init(self.gpu.device, .{
         .format = format,
         .code = &rectangle_code,
+        .bindings = &.{TextCache.binding},
+        .attributes = &TextCache.attributes,
         .push_constants = &.{rectangle_range},
         .blend = .source_over,
     });
@@ -108,6 +110,8 @@ fn updatePipelines(self: *Renderer, format: vk.VkFormat) !void {
     const mica = try Vulkan.Pipeline.init(self.gpu.device, .{
         .format = format,
         .code = &mica_code,
+        .bindings = &.{TextCache.binding},
+        .attributes = &TextCache.attributes,
         .push_constants = &.{rectangle_range},
         .blend = .source_over,
     });
@@ -173,9 +177,9 @@ pub fn draw(
     var draws: usize = if (blur) 3 else 1; // composite and both optional blur passes
     commands.transitionImage(frame.buffer, target.image.handle, Vulkan.color_range, commands.unused_image, commands.color_attachment);
     commands.beginColorPass(frame.buffer, target.view, target.extent, linearColor(clear_color));
+    self.text.bindStream(frame.buffer);
     var start: usize = 0;
-    const flat = TextCache.Projection{ .clip = .{ .extent = target.extent } };
-    var face = flat;
+    var face = TextCache.Projection{ .clip = .{ .extent = target.extent } };
     for (list, 0..) |item, i| {
         if ((blur or self.capture_slot != null) and i == self.overlay_start) {
             draws += self.text.record(frame.buffer, self.text_pipeline.?, start, i, face);
@@ -203,10 +207,7 @@ pub fn draw(
                 }, scale * filter.softness);
             }
         } else if (item.paint == .face) {
-            face = flat;
-            if (item.paint.face) |turn| if (pixelScissor(item.clip, scale, target.extent)) |clip| {
-                face = TextCache.Projection.project(clip, target.extent, turn);
-            };
+            face = self.text.projection(item);
         } else if (item.paint == .image) {
             if (pixelScissor(item.clip, scale, target.extent)) |clip| {
                 draws += self.images.?.draw(frame.buffer, target.extent, scale, item, clip);
@@ -215,7 +216,9 @@ pub fn draw(
             if (self.planes) |*planes| if (pixelScissor(item.clip, scale, target.extent)) |clip| {
                 draws += planes.draw(frame.buffer, target.extent, scale, item.paint.plane, clip, lighting.sweep());
             };
-        } else draws += self.drawControl(frame.buffer, item, scale, target.extent, time, lighting);
+        } else if (self.text.controlInstance(i)) |instance| {
+            draws += self.drawControl(frame.buffer, item, instance, face.clip, time, lighting);
+        }
         start = i + 1;
     }
     draws += self.text.record(frame.buffer, self.text_pipeline.?, start, list.len, face);
@@ -243,30 +246,25 @@ fn drawControl(
     self: *const Renderer,
     commands: vk.VkCommandBuffer,
     item: Draw.Command,
-    scale: f32,
-    target_extent: vk.VkExtent2D,
+    instance: u32,
+    clip: vk.VkRect2D,
     time: f32,
     lighting: Light.Frame,
 ) usize {
+    const scale = self.text.scale;
+    const target_extent = self.text.extent;
     const rectangle = item.paint.rectangle;
     const layer: ?quad.MicaLayer = switch (rectangle.material) {
         .mica => .content,
         .mica_alt => .chrome,
         else => null,
     };
-    const region = switch (rectangle.material) {
-        .popup => item.bounds.inset(-40),
-        .button_cap => item.bounds.inset(-3),
-        .graph_node => item.bounds.inset(-16 * rectangle.detail[1]),
-        else => item.bounds,
-    };
-    const scissor = pixelScissor(region.intersect(item.clip), scale, target_extent) orelse return 0;
-    vk.vkCmdSetScissor(commands, 0, 1, &scissor);
-    const x: f32 = @floatFromInt(scissor.offset.x);
-    const y: f32 = @floatFromInt(scissor.offset.y);
-    Vulkan.Commands.setViewport(commands, x, y, scissor.extent.width, scissor.extent.height);
+    // Both text and material vertices are in window coordinates. A scissor
+    // at the resting button position would cut off the moving face.
+    vk.vkCmdSetScissor(commands, 0, 1, &clip);
+    Vulkan.Commands.setViewport(commands, 0, 0, target_extent.width, target_extent.height);
 
-    // Use the full bounds for the corners, even where the scissor clips the rectangle.
+    // The material is evaluated in the original, unclipped rectangle.
     const left = @round(item.bounds.x * scale);
     const top = @round(item.bounds.y * scale);
     const half_width = (@round((item.bounds.x + item.bounds.width) * scale) - left) * 0.5;
@@ -303,18 +301,8 @@ fn drawControl(
     const pipeline = if (layer != null) self.mica_pipeline.? else self.rectangle_pipeline.?;
     vk.vkCmdBindPipeline(commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
     vk.vkCmdPushConstants(commands, pipeline.layout, rectangle_range.stageFlags, 0, rectangle_range.size, &paint);
-    vk.vkCmdDraw(commands, 6, 1, 0, 0);
+    vk.vkCmdDraw(commands, 6, 1, 0, instance);
     return 1;
-}
-fn pixelScissor(rect: Rect, scale: f32, extent: vk.VkExtent2D) ?vk.VkRect2D {
-    const width: f32 = @floatFromInt(extent.width);
-    const height: f32 = @floatFromInt(extent.height);
-    const left: i32 = @intFromFloat(std.math.clamp(@round(rect.x * scale), 0, width));
-    const top: i32 = @intFromFloat(std.math.clamp(@round(rect.y * scale), 0, height));
-    const right: i32 = @intFromFloat(std.math.clamp(@round((rect.x + rect.width) * scale), 0, width));
-    const bottom: i32 = @intFromFloat(std.math.clamp(@round((rect.y + rect.height) * scale), 0, height));
-    if (left >= right or top >= bottom) return null;
-    return .{ .offset = .{ .x = left, .y = top }, .extent = .{ .width = @intCast(right - left), .height = @intCast(bottom - top) } };
 }
 
 const linearColor = TextCache.linearColor;

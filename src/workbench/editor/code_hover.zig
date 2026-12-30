@@ -66,6 +66,7 @@ pub fn dismiss(self: *Hover, manager: *Manager) void {
 /// View and can be inspected without activating the tab or moving its caret.
 pub fn observe(self: *Hover, manager: *Manager, owner: ?ui.Dock.Id, v: *const View, doc: *const Doc, p: ui.Point) void {
     if (!self.armed or owner != self.owner or !v.bounds.contains(p)) return;
+    if (v.alt_preview) return self.dismiss(manager);
     self.seen = true;
     const projection = Projection{
         .uid = doc.uid,
@@ -76,7 +77,7 @@ pub fn observe(self: *Hover, manager: *Manager, owner: ?ui.Dock.Id, v: *const Vi
         .cell = v.cell,
         .height = v.line_height,
         .folds = doc.index.folds.generation,
-        .hints = doc.inlay_hints.generation,
+        .hints = doc.visualHints().generation,
         .wrap = doc.wrapping.width,
     };
     if (self.projection) |old| {

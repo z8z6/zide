@@ -67,6 +67,10 @@ fn parent(self: *Storage, path: []const u8) !Parent {
 }
 
 pub fn children(self: *Storage, a: Allocator, rel: []const u8) !files.Children {
+    return self.list(a, rel, false);
+}
+
+pub fn list(self: *Storage, a: Allocator, rel: []const u8, browse: bool) !files.Children {
     const dir = try self.directory(rel, true);
     defer dir.close(self.io);
     var it = dir.iterate();
@@ -74,8 +78,14 @@ pub fn children(self: *Storage, a: Allocator, rel: []const u8) !files.Children {
     while (try it.next(self.io)) |entry| {
         const folder = entry.kind == .directory;
         if (!folder and entry.kind != .file) continue;
-        if (!files.Children.allowed(entry.name, folder, windows)) continue;
+        if (browse) {
+            if (!paths.component(entry.name, windows)) continue;
+        } else if (!files.Children.allowed(entry.name, folder, windows)) continue;
         if (items.items.len >= files.max_nodes) return .{ .items = items.items, .truncated = true };
+        if (browse) {
+            try items.append(a, .{ .path = try a.dupe(u8, entry.name), .folder = folder });
+            continue;
+        }
         const info = dir.statFile(self.io, entry.name, .{ .follow_symlinks = false }) catch |err| if (err == error.FileNotFound) continue else return err;
         if (info.kind != entry.kind) continue;
         const path = if (rel.len == 0) try a.dupe(u8, entry.name) else try paths.join(a, rel, entry.name);

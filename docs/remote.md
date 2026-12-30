@@ -1,6 +1,14 @@
 # 在 Zide 中远程开发
 
-## 第一次连接
+## 本机 WSL
+
+1. 按 `Ctrl + Alt + R` 打开远程中心。Zide 会在后台列出本机已安装的 WSL 发行版。安装新发行版后，点击刷新。
+2. 双击标有 **WSL** 的发行版，选择 Linux 项目目录。也可以用 `Ctrl + L` 输入路径，例如 `/home/dev/my project`。在项目层中新建终端会进入该目录。
+3. 快速连接和添加连接均可输入 `wsl://Ubuntu/home/dev/my project`。将 Ubuntu 换成实际发行版名称。省略路径时打开该发行版的终端。
+
+请将 `zide-agent-linux-x86_64` 保留在 `zide.exe` 旁边。发行版需要能挂载该 Windows 目录并运行其中的 x86-64 Linux 程序。Zide 使用默认 Linux 用户，通过标准输入输出浏览、读写和搜索文件，无需 SSH 服务、代理或端口转发。Zig 构建和 ZLS 分别使用发行版内可用的 `zig` 和 `zls`。
+
+## 第一次连接 SSH
 
 1. 使用 Windows 版 Zide。确认本机的 `%SystemRoot%\System32\OpenSSH\ssh.exe` 可用。安装版需保留 `zide.exe`、`zide-proxy.exe` 和 `layouts`。运行源码可用 `zig build run`。
 2. 按 `Ctrl + Alt + R`，或点左下角服务器图标，打开可停靠的远程中心。面板中的“连接”列出保存的连接和 `%USERPROFILE%\.ssh\config` 主文件的具体 Host 别名。通配符和 Include 文件中的别名可以手动输入，实际连接参数交给 OpenSSH 解析。

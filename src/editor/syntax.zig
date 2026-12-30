@@ -374,6 +374,7 @@ pub const Index = struct {
     folds: @import("folding.zig") = .{},
     definitions: @import("definition_marks.zig") = .{},
     entries: @import("entry_points.zig") = .{},
+    zig_notes: @import("zig_notes.zig") = .{},
     mini: std.ArrayList(MiniLine) = .empty,
     revision: ?u64 = null,
     max_columns: usize = 0,
@@ -418,6 +419,7 @@ pub const Index = struct {
         self.folds.deinit(self.allocator);
         self.definitions.deinit(self.allocator);
         self.entries.deinit(self.allocator);
+        self.zig_notes.deinit(self.allocator);
         self.mini.deinit(self.allocator);
     }
     pub fn update(self: *Index, doc: *const Doc) !void {
@@ -439,6 +441,7 @@ pub const Index = struct {
         self.revision = null;
         self.lang = if (doc.isText()) Language.detect(doc.path) else .plain;
         self.symbols.clearRetainingCapacity();
+        self.zig_notes.clear(self.allocator);
         self.imports.clearRetainingCapacity();
         self.clearIssues();
         self.diagnostics_ready = false;
@@ -586,7 +589,10 @@ pub const Index = struct {
     fn parseZig(self: *Index, doc: *const Doc) !void {
         var tree = try std.zig.Ast.parse(self.allocator, doc.text(), .{ .mode = if (self.lang == .zon) .zon else .zig });
         defer tree.deinit(self.allocator);
-        if (self.lang == .zig) try self.entries.zig(self.allocator, doc, &tree);
+        if (self.lang == .zig) {
+            try self.entries.zig(self.allocator, doc, &tree);
+            try self.zig_notes.build(self.allocator, doc, &tree);
+        }
         // Token matching also works in a partially typed document. Quoted
         // examples and comments cannot accidentally become dependency links.
         var i: std.zig.Ast.TokenIndex = 0;

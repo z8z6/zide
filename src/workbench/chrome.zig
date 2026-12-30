@@ -29,6 +29,7 @@ layer_tint: ui.Color = ui.sky,
 
 monitor: *const @import("zide_ui").components.Performance = undefined,
 remote_history: ?*const @import("zide_ui").metrics.ProcessHistory = null,
+remote_label: []const u8 = "",
 roll: Roller = .{},
 clock: api.SYSTEMTIME = std.mem.zeroes(api.SYSTEMTIME),
 
@@ -90,7 +91,7 @@ fn readout(self: *const Chrome, c: Canvas, strip: Rect) !void {
     const b = c.clip;
     const y = ui.cy(b);
     const span = Strip.monitorWidth(b, strip);
-    if (span > 144) try self.monitor.strip(c, rect(b.x + 17, b.y, span, b.height), self.remote_history, "SSH");
+    if (span > 144) try self.monitor.strip(c, rect(b.x + 17, b.y, span, b.height), self.remote_history, self.remote_label);
     const local = self.clock;
     const stamp = try c.format("{d:0>2}:{d:0>2}:{d:0>2}", .{ local.wHour, local.wMinute, local.wSecond });
     const edge = right(b) - 18;

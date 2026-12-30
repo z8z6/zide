@@ -208,4 +208,8 @@ pub const Command = enum {
     stop_tests,
     show_output,
     stop_task,
+    rename_symbol,
+    rename_apply,
+    rename_cancel,
+    refactor,
 };

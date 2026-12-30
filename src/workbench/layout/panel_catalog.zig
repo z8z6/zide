@@ -44,6 +44,7 @@ pub const Item = enum(u16) {
     git = 16,
     search_panel = 17,
     targets = 18,
+    refactor = 19,
     _,
 
     pub fn doc(i: usize) Item {
@@ -123,6 +124,14 @@ pub const definitions = [tools.len]Definition{
         .command = .output,
         .toggle = .{ .command = .panel, .shortcut = "Ctrl + J" },
         .description = .view_build_test_and_run_output,
+    },
+    .{
+        .item = .refactor,
+        .label = .rename_preview,
+        .icon = .rename,
+        .command = .refactor,
+        .description = .refactor_description,
+        .tab_width = 128,
     },
     .{
         .item = .search_panel,

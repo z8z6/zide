@@ -52,6 +52,11 @@ fn configureArgs(a: A, ctx: m.Context, list: *Args) !void {
         try list.appendSlice(a, &.{ "--preset", ctx.preset });
     } else try list.appendSlice(a, &.{ "-S", ctx.root });
     try list.appendSlice(a, &.{ "-B", ctx.binary });
+    // Only set the initial default for a new editor-managed tree. Project
+    // presets, existing caches and explicit user overrides keep precedence.
+    if (!ctx.configured and ctx.preset.len == 0 and std.mem.find(u8, ctx.arguments, "CMAKE_EXPORT_COMPILE_COMMANDS") == null and
+        (std.mem.startsWith(u8, ctx.generator, "Ninja") or std.mem.endsWith(u8, ctx.generator, "Makefiles")))
+        try list.append(a, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
     if (ctx.preset.len == 0 and !ctx.configured) {
         if (ctx.generator.len > 0) try list.appendSlice(a, &.{ "-G", ctx.generator });
         if (ctx.config.len > 0) try list.append(a, try std.mem.concat(a, u8, &.{ "-DCMAKE_BUILD_TYPE=", ctx.config }));

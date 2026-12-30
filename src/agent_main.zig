@@ -41,6 +41,10 @@ const Service = struct {
         const fs = if (self.fs) |*value| value else return error.MissingHandshake;
         switch (req.op) {
             .hello => return error.AlreadyInitialized,
+            .browse => {
+                const list = try fs.list(a, req.path, true);
+                return .{ .index = protocol.Delta.between(&.{}, .{ .items = list.items, .truncated = list.truncated }) };
+            },
             .index => {
                 var next = std.heap.ArenaAllocator.init(self.a);
                 errdefer next.deinit();

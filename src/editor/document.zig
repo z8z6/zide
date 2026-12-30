@@ -48,11 +48,15 @@ uid: u64 = 0,
 /// A local document outside the file tree inherits the language context
 /// of its caller. Workspace remaps the index whenever folders change.
 language_folder: usize = 0,
+/// Cached prefix of path for the local language server. Zero uses the workspace.
+analysis_root_len: ?usize = null,
 tabs: columns.Tabs = .{ .size = 2 },
 indent_spaces: bool = true,
 index: @import("syntax.zig").Index,
 wrapping: Wrapping = .{},
 inlay_hints: @import("inlay_hints.zig") = .{},
+zig_preview: @import("zig_preview.zig") = .{},
+git_lines: @import("git_lines.zig") = .{},
 semantic: @import("semantic_highlight.zig") = .{},
 path: []const u8,
 untitled: bool = false,
@@ -196,6 +200,8 @@ pub fn deinit(self: *Doc) void {
     self.index.deinit();
     self.wrapping.deinit(self.allocator);
     self.inlay_hints.deinit(self.allocator);
+    self.zig_preview.deinit(self.allocator);
+    self.git_lines.deinit(self.allocator);
     self.semantic.clear();
     self.allocator.free(self.path);
     self.allocator.free(self.original);
@@ -213,6 +219,7 @@ pub fn applySemantic(self: *Doc, arena: *std.heap.ArenaAllocator, spans: ?[]cons
     const changed = self.semantic.spans.len != 0 or (spans != null and spans.?.len != 0);
     if (spans) |items| self.semantic.adopt(arena, items, revision, self.text().len) else self.semantic.clear();
     if (changed) self.wrapping.minimap.invalidate();
+    if (changed) self.zig_preview.dirty = true;
     return changed;
 }
 
@@ -276,8 +283,13 @@ pub fn visibleLines(self: *const Doc) usize {
     return self.wrapping.count(self);
 }
 
+pub fn visualHints(self: *const Doc) *const @import("inlay_hints.zig") {
+    return if (self.zig_preview.enabled and self.zig_preview.projected.revision == self.revision) &self.zig_preview.projected else &self.inlay_hints;
+}
+
 pub fn reflow(self: *Doc, width: usize) !void {
     if (width != 0) try self.index.update(self);
+    try self.zig_preview.update(self);
     if (self.wrapping.width != width) {
         self.desired_col = null;
         self.caret.trailing = false;
@@ -660,8 +672,10 @@ fn perform(self: *Doc, change: Change, direction: enum { forward, backward }) !v
     const at_boundary = old_end == 0 and
         (if (inserted.len == 0) start == self.startOf(row) else inserted[inserted.len - 1] == '\n');
     try self.starts.ensureTotalCapacity(self.allocator, self.lineCount() - lines.removed + lines.added);
+    // Reallocation copies only live bytes, not the trailing text sentinel.
+    const unchanged_tail = self.text().len -| (self.endOf(row + lines.removed) + 1);
     try self.content.ensureTotalCapacity(self.allocator, total + 1);
-    self.semantic.edited(self.startOf(row), self.text().len -| (self.endOf(row + lines.removed) + 1));
+    self.semantic.edited(self.startOf(row), unchanged_tail);
     self.content.replaceRangeAssumeCapacity(start, len, inserted);
     self.updateLineStarts(lines, .{ .start = start, .end = start + len }, inserted);
     self.updateBookmarks(lines, start);
@@ -855,6 +869,7 @@ pub fn adoptMerged(self: *Doc, bytes: []const u8) !void {
 /// remote write was in flight remain dirty, including undo and redo.
 pub fn commitSave(self: *Doc, new_path: []const u8, bytes: []u8, revision: u64) void {
     if (self.untitled or !std.mem.eql(u8, self.path, new_path)) {
+        self.analysis_root_len = null;
         if (self.bookmarks.items.len != 0) self.bookmarks_changed = true;
         self.index.revision = null;
         self.inlay_hints.clear();

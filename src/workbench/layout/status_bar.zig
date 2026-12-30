@@ -64,7 +64,7 @@ fn describe(chrome: *Chrome, c: Canvas, layer: *Layer, it: Panels.Item) !Bar.Ite
             }
             return item;
         },
-        .output, .code_colors, .language_paths, .debugger, .disassembly, .git, .search_panel => return item,
+        .output, .code_colors, .language_paths, .debugger, .disassembly, .git, .search_panel, .refactor => return item,
         _ => unreachable,
     }
 }

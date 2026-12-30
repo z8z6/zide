@@ -85,7 +85,7 @@ fn literal(value: Str) bool {
 }
 
 /// Arguments are reused on the next call. Strings refer to the source.
-pub fn next(self: *Reader) ?Declaration {
+pub fn nextCommand(self: *Reader) ?struct { name: Str, row: usize, args: m.Strings } {
     while (self.token()) |cmd| {
         const row = self.row;
         if (self.quoted) continue;
@@ -104,11 +104,24 @@ pub fn next(self: *Reader) ?Declaration {
         }
         if (eq(cmd, "function") or eq(cmd, "macro")) self.skip_depth += 1;
         if (eq(cmd, "endfunction") or eq(cmd, "endmacro")) self.skip_depth -|= 1;
-        if (self.skip_depth > 0 or count == 0) continue;
+        if (self.skip_depth > 0) continue;
+        if (count == 0) return .{ .name = cmd, .row = row, .args = &.{} };
         if (eq(cmd, "project")) {
             if (literal(self.args[0])) self.project = self.args[0];
             continue;
         }
+        if (m.eq(self.args[0], "${PROJECT_NAME}") or m.eq(self.args[0], "${CMAKE_PROJECT_NAME}")) self.args[0] = self.project;
+        return .{ .name = cmd, .row = row, .args = self.args[0..count] };
+    }
+    return null;
+}
+
+pub fn next(self: *Reader) ?Declaration {
+    while (self.nextCommand()) |command| {
+        const cmd = command.name;
+        const row = command.row;
+        const count = command.args.len;
+        if (count == 0) continue;
         const kind: Kind = if (eq(cmd, "add_executable")) .program else if (eq(cmd, "add_library")) .library else if (eq(cmd, "add_custom_target")) .custom else if (eq(cmd, "add_test")) .testcase else continue;
         const i: usize = @intFromBool(kind == .testcase and eq(self.args[0], "NAME"));
         if (count <= i) continue;

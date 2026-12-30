@@ -13,12 +13,15 @@ pub const filename = "remotes.json";
 arena: std.heap.ArenaAllocator.State = .{},
 settings: profiles.Settings = .{},
 aliases: []const []const u8 = &.{},
+wsl: ?*@import("wsl.zig").Task = null,
+distributions: []const []const u8 = &.{},
 file: []const u8 = "",
 tools: ssh.Tools = .{},
 original: []const u8 = "",
 loaded: bool = false,
 
 pub fn deinit(self: *Registry, a: Allocator) void {
+    if (self.wsl) |task| task.destroy();
     self.arena.promote(a).deinit();
     self.* = .{};
 }
@@ -57,6 +60,8 @@ pub fn reload(self: *Registry, proc: std.process.Init, dir: ?[]const u8, legacy:
     const bin = try std.process.executableDirPathAlloc(proc.io, a);
     const current = try std.process.currentPathAlloc(proc.io, a);
     next.tools = .{
+        .bin = bin,
+        .wsl = try std.fs.path.join(a, &.{ windows, "System32", "wsl.exe" }),
         .ssh = try std.fs.path.join(a, &.{ windows, "System32", "OpenSSH", "ssh.exe" }),
         .bridge = if (env.get("ZIDE_PROXY_EXE")) |path| try std.fs.path.resolveAlloc(a, &.{ current, path }) else try std.fs.path.join(a, &.{ bin, "zide-proxy.exe" }),
         .config = if (env.get("ZIDE_SSH_CONFIG")) |path| try std.fs.path.resolveAlloc(a, &.{ current, path }) else null,
@@ -69,13 +74,31 @@ pub fn reload(self: *Registry, proc: std.process.Init, dir: ?[]const u8, legacy:
     self.* = next;
 }
 
+/// Only enumerate on demand. The completed worker owns the names until reload.
+pub fn pollWsl(self: *Registry, a: Allocator, io: std.Io, visible: bool) !bool {
+    if (!self.loaded) return false;
+    if (self.wsl == null and visible) {
+        const task = try @import("wsl.zig").Task.create(a, io);
+        self.wsl = task;
+        task.job = .{ .exe = self.tools.wsl };
+        try task.start();
+    }
+    const task = self.wsl orelse return false;
+    if (task.future == null or !task.ready()) return false;
+    task.finish() catch return false;
+    self.distributions = task.job.names;
+    return self.distributions.len != 0;
+}
+
 pub fn count(self: *const Registry) usize {
-    return self.settings.connections.len + self.aliases.len;
+    return self.settings.connections.len + self.aliases.len + self.distributions.len;
 }
 pub fn profile(self: *const Registry, i: usize) !profiles.Profile {
     if (i >= self.count()) return error.InvalidProfile;
     if (i < self.settings.connections.len) return self.settings.connections[i];
-    const alias = self.aliases[i - self.settings.connections.len];
+    const index = i - self.settings.connections.len;
+    if (index >= self.aliases.len) return profiles.Profile.distribution(self.distributions[index - self.aliases.len], null);
+    const alias = self.aliases[index];
     return .{ .name = alias, .host = alias };
 }
 

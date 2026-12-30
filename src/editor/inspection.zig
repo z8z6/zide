@@ -37,7 +37,7 @@ pub fn notes(self: *const Preview) []const u8 {
     return std.mem.trimStart(u8, self.bytes[self.code_len..self.len], "\n");
 }
 
-fn addNotes(self: *Preview, value: []const u8) void {
+pub fn addNotes(self: *Preview, value: []const u8) void {
     var lines = std.mem.splitScalar(u8, value, '\n');
     var gap = false;
     while (lines.next()) |raw| {
@@ -81,6 +81,23 @@ fn addNotes(self: *Preview, value: []const u8) void {
         }
         self.append(remaining);
     }
+}
+
+/// Local expansions are source text, not server Markdown. Preserve literal
+/// brackets, escape sequences and translated strings exactly as written.
+pub fn reflection(self: *Preview, expr: []const u8, values: []const u8, example: ?usize) void {
+    self.clear();
+    self.lang = .zig;
+    self.append(expr);
+    self.code_len = self.len;
+    if (example) |line| {
+        self.append("\n≈ ");
+        self.append(@import("../strings.zig").tr(.zig_example));
+        var buf: [32]u8 = undefined;
+        self.append(std.fmt.bufPrint(&buf, " · L{d}", .{line}) catch "");
+    }
+    self.append("\n");
+    self.append(values);
 }
 
 pub fn server(self: *Preview, value: []const u8) void {

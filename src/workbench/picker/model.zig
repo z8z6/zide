@@ -94,7 +94,7 @@ pub fn pick(app: *App, output: Allocator, options: Options) !?[]const []const u8
     if (options.remote) |remote| {
         var reader = Directory{ .a = app.allocator, .remote = remote };
         defer reader.deinit();
-        const label = try std.fmt.allocPrint(app.allocator, "SSH  ·  {s}", .{remote.connection.profile.name});
+        const label = try std.fmt.allocPrint(app.allocator, "{s}  ·  {s}", .{ remote.connection.profile.transport(), remote.connection.profile.name });
         defer app.allocator.free(label);
         config.provider = reader.provider(label);
         return FilePicker.pick(app.dialogs(), output, config);

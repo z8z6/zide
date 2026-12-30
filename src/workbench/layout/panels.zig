@@ -27,7 +27,7 @@ pub fn reset(self: *Dock, preset: Preset, n_docs: usize, active: usize) void {
     std.debug.assert(n_docs > 0 and n_docs <= max_documents);
     self.* = .{ .native_windows = true };
     const editor = self.group(&.{});
-    const assets = self.group(&.{ .browser, .terminal, .output, .problems, .performance, .cache, .debugger, .git });
+    const assets = self.group(&.{ .browser, .terminal, .output, .problems, .performance, .cache, .debugger, .git, .refactor });
     const graph = self.group(&.{ .graph, .details, .remote, .disassembly });
     const outline = self.group(&.{ .outline, .bookmarks, .search_panel });
     self.selected = editor;
@@ -43,6 +43,7 @@ pub fn reset(self: *Dock, preset: Preset, n_docs: usize, active: usize) void {
     self.hide(.disassembly);
     self.hide(.git);
     self.hide(.search_panel);
+    self.hide(.refactor);
     self.custom = false;
     switch (preset) {
         .studio, .editing, .terminal => {

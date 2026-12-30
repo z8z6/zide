@@ -1,5 +1,4 @@
 //! Window-relative Mica for title bars, tabs and status bars.
-const spirv = @import("std").spirv;
 const quad = @import("quad.zig");
 const sdf = @import("sdf.zig");
 const field = @import("mica_field.zig");
@@ -24,7 +23,7 @@ fn fract(v: f32) f32 {
 }
 
 export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
-    const pixel = V2{ spirv.frag_coord[0], spirv.frag_coord[1] };
+    const pixel = quad.pixel();
     const frame = paint.inverse_size_light_position;
     const geo = paint.center_half_size;
     const half = V2{ geo[2], geo[3] };
@@ -61,5 +60,5 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const lift: f32 = if (pale) 0.19 else 0.023;
         rgb += k(line * lift * (0.16 + light * light));
     }
-    quad.color.* = .{ rgb[0], rgb[1], rgb[2], paint.rgba[3] * coverage };
+    quad.write(.{ rgb[0], rgb[1], rgb[2], paint.rgba[3] * coverage });
 }

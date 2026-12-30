@@ -57,7 +57,7 @@ fn syncOpenFiles(app: *App, job: *const Panel.Local.Task) !void {
         if (doc.dirty() or doc.autosave.job != null) continue;
         try doc.adoptMerged(bytes);
         try other.ws.files.indexDocument(other.allocator, doc);
-        other.blame.invalidate();
+        other.invalidateGit();
         other.view.caret.valid = false;
     }
 }
@@ -67,7 +67,7 @@ pub fn update(self: *State, app: *App, layer: *Layer, changed_status: bool, now:
     const panel = &layer.git;
     const dock = &layer.frame.dock;
     if (changed_status) {
-        layer.blame.invalidate();
+        layer.invalidateGit();
         if (panel.repo) |job| if (job.resolved != null) try syncOpenFiles(app, job);
     }
     if (!panel.merge_open and self.zoom != null) {

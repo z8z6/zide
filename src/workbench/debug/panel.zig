@@ -113,7 +113,7 @@ fn activateSource(ws: *Workspace, location: model.Source) !void {
     if (ws.tabs.items.len >= Workspace.max_documents) return error.TooManyTabs;
     const stat = try std.Io.Dir.cwd().statFile(ws.io, name, .{});
     if (stat.kind != .file) return error.InvalidDebugSource;
-    var source = try Doc.load(ws.allocator, ws.io, name);
+    var source = try Doc.load(ws.documentAllocator(), ws.io, name);
     if (!hasLine(&source, location.line)) {
         source.deinit();
         return error.InvalidDebugSource;
@@ -212,7 +212,7 @@ pub fn importProgram(app: *App, profile: m.Launch) !void {
     const mgr = &app.layer.builds;
     const book = mgr.book() orelse return error.NoWorkspace;
     const profiles = book.settings.run_configs;
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const a = arena.allocator();
     var value = profile;
@@ -236,7 +236,7 @@ fn choose(app: *App) !bool {
     if (app.layer.builds.busy() != null) return error.DiscoveryInProgress;
     const session = &app.layer.debug_session;
     if (session.adapter != null) return error.DebugSessionActive;
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const a = scratch.allocator();
     const root = app.layer.workingDirectory();
@@ -660,7 +660,7 @@ fn usesFile(self: *const Panel, doc: *const Doc, live: bool) bool {
 /// Either pane may paint first, including when detached. Synchronize once
 /// per cursor or revision so both panes highlight the same instruction.
 fn updateFile(self: *Panel, doc: *const Doc, app: *App, scratch: std.mem.Allocator) !void {
-    if (try self.offline.update(doc.allocator, scratch, app.process.io, app.process.environ_map, doc.uid, &doc.binary.?))
+    if (try self.offline.update(app.allocator, scratch, app.process.io, app.process.environ_map, doc.uid, &doc.binary.?))
         self.center_pc = true;
 }
 

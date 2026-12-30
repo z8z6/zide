@@ -5,7 +5,7 @@ const win = @import("win").api;
 
 pub fn open(comptime Api: type, path: []const u8, comptime prefix: []const u8) !Api {
     if (!std.fs.path.isAbsolute(path)) return error.LLVMComponentMissing;
-    const a = std.heap.page_allocator;
+    const a = @import("zide_ui").Memory.temporary();
     const wide = try std.unicode.wtf8ToWtf16LeAllocZ(a, path);
     defer a.free(wide);
     var api: Api = undefined;

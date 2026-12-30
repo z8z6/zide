@@ -530,7 +530,7 @@ fn pollRelated(app: *App, layer: *Layer, visible: bool) !void {
         if (cache.pending()) return;
         self.relation = null;
         if (cache.current) |id| {
-            var arena = std.heap.ArenaAllocator.init(app.allocator);
+            var arena = app.scratchArena();
             defer arena.deinit();
             const a = arena.allocator();
             const types = try cache.directory.?.related(a, id);

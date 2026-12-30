@@ -9,7 +9,7 @@ const Dialogs = @import("../dialogs.zig");
 const ui = @import("../interface.zig");
 
 pub fn choose(app: *App, use_default: bool) !void {
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const path = if (use_default)
         app.layers.storage.default_root
@@ -76,7 +76,7 @@ pub fn change(app: *App, path: []const u8) !void {
 }
 
 pub fn copyPath(app: *App, selection: @FieldType(ui.Action, "data_path")) !void {
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const storage = app.layers.storage;
     const roots = app.layer.ws.folders.paths;

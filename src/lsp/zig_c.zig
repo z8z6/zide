@@ -182,7 +182,7 @@ fn resolveModule(self: *Job, ctx: background.Context, temp: Allocator) !bool {
 
 pub fn run(self: *Job, ctx: background.Context) !void {
     if (self.fallback) |q| return self.resolveFallback(ctx, q);
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     const temp = scratch.allocator();
     if (!try self.resolveModule(ctx, temp)) return;

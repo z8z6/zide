@@ -39,7 +39,8 @@ const Worker = struct {
     result: steps.Lists = .{ .targets = &.{}, .tests = &.{} },
     message: Str = "",
 
-    fn create(a: A, io: Io, kind: TaskKind) !*Worker {
+    fn create(parent: A, io: Io, kind: TaskKind) !*Worker {
+        const a = @import("zide_ui").Memory.select(parent, .background);
         const w = try a.create(Worker);
         w.* = .{ .arena = .init(a), .io = io, .kind = kind };
         return w;
@@ -56,6 +57,8 @@ const Worker = struct {
     }
     fn run(w: *Worker) anyerror!void {
         defer w.done.store(true, .release);
+        const temporary = @import("zide_ui").Memory.bindTemporary(w.arena.child_allocator);
+        defer temporary.end();
         const a = w.arena.allocator();
         switch (w.kind) {
             .scan => {

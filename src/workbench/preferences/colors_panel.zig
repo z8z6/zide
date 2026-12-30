@@ -25,15 +25,17 @@ role: Role = .keyword,
 picker: Picker = .{},
 bold: UI.components.Toggle = .{},
 italic: UI.components.Toggle = .{},
+opacity: UI.Fader = .{ .max = 100, .step = 1, .value = Scheme.default_opacity, .readout = .{ .width = 44, .suffix = "%" } },
+opacity_track: ui.Rect = .{},
 bounds: ui.Rect = .{},
 roles_scroll: Nav.Scroll = .{},
 picker_scroll: Nav.Scroll = .{},
-drag_origin: ?struct { theme: ui.Theme, lang: ?Lang, role: Role, old: ?u24 } = null,
+drag_origin: ?struct { theme: ui.Theme, lang: ?Lang, role: Role, old: Scheme.Rule } = null,
 
 pub fn select(self: *Panel, lang: ?Lang) void {
     self.lang = lang;
     self.choosing = false;
-    if (lang == .plain) self.role = .normal else if (self.role.base() != self.role) self.role = self.role.base();
+    if (lang == .plain) self.role = .normal else if (self.role.isBackground() and lang != .zig) self.role = .keyword else self.role = self.role.base();
     self.roles_scroll.offset = 0;
     self.picker_scroll.offset = 0;
     self.picker.cancel();
@@ -46,7 +48,7 @@ pub fn wheel(self: *Panel, p: ui.Point, delta: f32) void {
 pub fn cancel(self: *Panel, app: *App) void {
     self.picker.cancel();
     if (self.drag_origin) |before| {
-        app.code_colors.set(before.theme, before.lang, before.role, before.old);
+        app.code_colors.setRule(before.theme, before.lang, before.role, before.old);
         app.desk.invalidate();
         self.drag_origin = null;
     }
@@ -65,25 +67,38 @@ fn saveRule(self: *Panel, app: *App, rule: Scheme.Rule) !void {
     app.desk.invalidate();
 }
 
-pub fn drag(self: *Panel, app: *App, part: Picker.Part, p: ui.Point) void {
-    if (part == .hex or self.bounds.empty()) return;
+fn opacityRule(self: *const Panel, app: *const App) Scheme.Rule {
+    var rule = app.code_colors.rule(app.theme, self.lang, self.role);
+    const percent: u8 = @intFromFloat(self.opacity.value);
+    rule.opacity = if (percent == Scheme.default_opacity) null else percent;
+    return rule;
+}
+
+pub fn drag(self: *Panel, app: *App, action: ui.Action, p: ui.Point) void {
+    if (action == .color_opacity) {
+        if (!self.role.isBackground() or self.opacity_track.empty()) return;
+    } else if (action.color_part == .hex or self.bounds.empty()) return;
     if (self.drag_origin == null) self.drag_origin = .{
         .theme = app.theme,
         .lang = self.lang,
         .role = self.role,
-        .old = app.code_colors.override(app.theme, self.lang, self.role),
+        .old = app.code_colors.rule(app.theme, self.lang, self.role),
     };
-    if (self.picker.drag(part, self.bounds, p)) {
+    if (action == .color_opacity) {
+        if (!self.opacity.drag(self.opacity_track, p.x)) return;
+        app.code_colors.setRule(app.theme, self.lang, self.role, self.opacityRule(app));
+    } else {
+        if (!self.picker.drag(action.color_part, self.bounds, p)) return;
         app.code_colors.set(app.theme, self.lang, self.role, self.picker.value());
-        app.desk.invalidate();
     }
+    app.desk.invalidate();
 }
 pub fn release(self: *Panel, app: *App) !void {
     const before = self.drag_origin orelse return;
     self.drag_origin = null;
-    const value = app.code_colors.override(before.theme, before.lang, before.role);
-    if (before.old == value) return;
-    errdefer app.code_colors.set(before.theme, before.lang, before.role, before.old);
+    const value = app.code_colors.rule(before.theme, before.lang, before.role);
+    if (std.meta.eql(before.old, value)) return;
+    errdefer app.code_colors.setRule(before.theme, before.lang, before.role, before.old);
     try Preferences.savePreview(app);
 }
 pub fn act(self: *Panel, app: *App, action: ui.Action) !void {
@@ -106,6 +121,8 @@ pub fn act(self: *Panel, app: *App, action: ui.Action) !void {
             app.controls.keyboard = action;
         },
         .color_preset => |value| try self.save(app, value),
+        .color_opacity => if (self.role.isBackground() and self.opacity.set(Scheme.default_opacity))
+            try self.saveRule(app, self.opacityRule(app)),
         .color_bold => try self.saveRule(app, app.code_colors.toggledFont(app.theme, self.lang, self.role, "bold")),
         .color_italic => try self.saveRule(app, app.code_colors.toggledFont(app.theme, self.lang, self.role, "italic")),
         .color_reset => try self.saveRule(app, .{}),
@@ -148,6 +165,11 @@ pub fn key(self: *Panel, app: *App, k: Win.KeyEvent) !bool {
         }
         return true;
     }
+    if (ui.Action.same(.color_opacity, app.controls.keyboard) and self.role.isBackground()) {
+        const input = UI.keyCode(UI.Fader.Key, keycode) orelse return false;
+        if (self.opacity.key(input)) try self.saveRule(app, self.opacityRule(app));
+        return true;
+    }
     if (app.controls.keyboard) |a| if (a == .color_part and a.color_part != .hex) {
         const input = UI.keyCode(Picker.Key, keycode) orelse return false;
         if (self.picker.key(a.color_part, input, k.modifiers.shift)) try self.save(app, self.picker.value());
@@ -175,7 +197,8 @@ fn label(r: Role) []const u8 {
         .special => "语言常量",
         .punctuation => "标点与运算符",
         .comment => "注释",
-        .zig_comptime => "编译期",
+        .zig_comptime => translate(.comptime_label),
+        .zig_comptime_background => translate(.comptime_background),
         .zig_error => "错误处理",
         .zon_key, .toml_key, .json_key, .yaml_key => "配置键",
         .zss_selector, .css_selector => "选择器",
@@ -215,9 +238,16 @@ fn label(r: Role) []const u8 {
         .python_self => "实例与类引用",
     };
 }
+const zig_block =
+    \\comptime {
+    \\    const n = @sizeOf(u32);
+    \\    std.debug.assert(n == 4);
+    \\}
+;
+
 fn source(lang: Lang) []const u8 {
     return switch (lang) {
-        .zig => "// Parse a token\npub fn parse(comptime T: type) !T {\n    const text = \"2A\";\n    return try std.fmt.parseInt(T, text, 16);\n}",
+        .zig => zig_block ++ "\n// Parse a token\npub fn parse() !u8 {\n    const text = \"2A\";\n    return try std.fmt.parseInt(u8, text, 16);\n}",
         .zon => ".{\n    .name = .zide,\n    .version = \"1.0.0\",\n    .paths = .{ \"src\" },\n}",
         .c => "#include <stdio.h>\n// Display the result\nint main(void) {\n    printf(\"%d\", 42);\n    return 0;\n}",
         .cpp => "#include <vector>\nnamespace scene {\n    template <typename T>\n    T scale(T x) { return x * 2; }\n} // scene",
@@ -265,6 +295,8 @@ fn sample(c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, lang: Lang) !void {
     var state: syntax.Lexer.State = .normal;
     var offset: usize = 0;
     while (rows.next()) |line| {
+        if (lang == .zig and offset < zig_block.len)
+            try body.fill(rect(box.x + 5, y, box.width - 10, 19), palette.color(.zig_comptime_background), 0);
         var lex: syntax.Lexer = .{ .line = line, .lang = lang, .state = state, .base = offset, .source = source(lang), .tsx = lang == .typescript };
         while (lex.next()) |tok| {
             const x = box.x + 11 + cell * f(UI.columns.width(line[0..tok.start], 0));
@@ -304,10 +336,11 @@ fn list(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme) !void {
             const value = scheme.resolve(c.list.theme, self.lang, role);
             const selected = self.role == role;
             if (selected) try area.fill(row, p.menu_selection, 4);
-            _ = try area.listItem(&highlight, row, .{ .color_role = role }, c.tr(label(role)));
+            const caption = c.tr(label(role));
+            _ = try area.listItem(&highlight, row, .{ .color_role = role }, caption);
             const swatch = rect(row.x + 8, ui.cy(row) - 6, 12, 12);
             try area.border(swatch, ui.alpha(p.ink, 0.21), 3, ui.rgb(value));
-            const show_hex = w >= 195;
+            const show_hex = w >= 195 and c.font(.ui, 12.4).width(caption) <= w - 102;
             const body = rect(row.x + 28, row.y, w - (if (show_hex) @as(f32, 102) else 45), row.height);
             try area.clipped(body).label(body, c.tr(label(role)), 12.4, if (selected) p.ink else p.sub);
             if (show_hex) try area.text(rect(ui.right(row) - 76, row.y, 58, row.height), .{ .face = .code, .value = try c.format("#{X:0>6}", .{value}), .size = 11.3, .right = true, .color = if (selected) p.sub else p.muted });
@@ -333,26 +366,40 @@ fn inspector(self: *Panel, c: ui.Canvas, b: ui.Rect, scheme: *const Scheme, docu
     const y = try self.picker_scroll.begin(c, .{ .pref_scroll = .picker }, b, header_h + picker_h + 40 + sample_h);
     const area = c.clipped(b);
     const value = scheme.resolve(theme, self.lang, self.role);
-    const overridden = !scheme.rule(theme, self.lang, self.role).empty();
+    const rule = scheme.rule(theme, self.lang, self.role);
+    const overridden = !rule.empty();
+    const background = self.role.isBackground();
+    const use_default = self.lang == null or background;
+    const caption = c.tr(label(self.role));
     if (self.drag_origin == null and self.picker.value() != value) self.picker.set(value);
-    const reset_label = translate(if (self.lang == null) .reset else .inherit);
-    const reset_w = if (w >= 260) @as(f32, 111) else 27;
+    const reset_label = translate(if (use_default) .reset else .inherit);
+    const reset_w = if (w >= 260 and c.font(.strong, 15.5).width(caption) <= w - 115) @as(f32, 111) else 27;
     const reset = rect(x + w - reset_w, y + if (compact) @as(f32, 5) else 13, reset_w, 27);
-    if (reset_w > 30 and overridden) try area.textButton(reset, .color_reset, .{ .icon = .undo, .label = reset_label }) else if (overridden) try area.tool(reset, .color_reset, .undo, reset_label, false) else if (w >= 240) try area.text(reset, .{ .value = translate(if (theme == .dark) .dark_theme else .light_theme), .right = true, .size = 11.8, .color = p.muted });
-    const name = rect(x, y + 7, w - (if (overridden or w >= 240) reset_w + 4 else 0), 28);
-    try area.clipped(name).text(name, .{ .value = c.tr(label(self.role)), .size = 15.5, .face = .strong, .color = p.ink });
-    const state = if (overridden) translate(.custom_style) else if (self.lang == null) translate(.theme_default) else if (self.role.base() != self.role and !scheme.rule(theme, self.lang, self.role.base()).empty()) c.tr(label(self.role.base())) else translate(.inherited);
+    if (reset_w > 30 and overridden) try area.textButton(reset, .color_reset, .{ .icon = .undo, .label = reset_label }) else if (overridden) try area.tool(reset, .color_reset, .undo, reset_label, false) else if (reset_w > 30) try area.text(reset, .{ .value = translate(if (theme == .dark) .dark_theme else .light_theme), .right = true, .size = 11.8, .color = p.muted });
+    const name = rect(x, y + 7, w - (if (overridden or reset_w > 30) reset_w + 4 else 0), 28);
+    try area.clipped(name).text(name, .{ .value = caption, .size = 15.5, .face = .strong, .color = p.ink });
+    const state = if (overridden) translate(.custom_style) else if (use_default) translate(.theme_default) else if (self.role.base() != self.role and !scheme.rule(theme, self.lang, self.role.base()).empty()) c.tr(label(self.role.base())) else translate(.inherited);
     if (!compact) try area.label(rect(x, y + 32, w, 22), try c.format("{s}  ·  {s}", .{ Nav.title(self.lang), state }), 11.6, p.muted);
-    const style = scheme.fontStyle(theme, self.lang, self.role);
-    self.bold.checked = style.bold;
-    self.italic.checked = style.italic;
-    const span = if (stacked) w else @min(132, w / 2);
-    for ([_]*UI.components.Toggle{ &self.bold, &self.italic }, 0..) |toggle, i| {
-        const left = if (stacked) x else x + span * f(i);
-        const top = if (stacked) y + font_y + 26 * f(i) else y + font_y;
-        const label_text = if (span < 76) (if (i == 0) "B" else "I") else translate(if (i == 0) .bold else .italic);
-        try area.text(rect(left, top, span - 39, 24), .{ .value = label_text, .size = 12.2, .font_style = .{ .bold = i == 0, .italic = i == 1 }, .color = p.ink });
-        try area.toggle(rect(left + span - 39, top + 2, 34, 20), if (i == 0) .color_bold else .color_italic, toggle);
+    if (background) {
+        const space: f32 = if (stacked) 0 else 64;
+        const track = rect(x + space, y + font_y + @as(f32, if (stacked) 26 else 0), w - space, 24);
+        if (c.interactive) self.opacity_track = track;
+        self.opacity.value = f(rule.opacityPercent());
+        const title = translate(.background_opacity);
+        try area.label(rect(x, y + font_y, if (stacked) w else space, 24), title, 12.2, p.ink);
+        try area.fader(track, .color_opacity, self.opacity, title);
+    } else {
+        const style = scheme.fontStyle(theme, self.lang, self.role);
+        self.bold.checked = style.bold;
+        self.italic.checked = style.italic;
+        const span = if (stacked) w else @min(132, w / 2);
+        for ([_]*UI.components.Toggle{ &self.bold, &self.italic }, 0..) |toggle, i| {
+            const left = if (stacked) x else x + span * f(i);
+            const top = if (stacked) y + font_y + 26 * f(i) else y + font_y;
+            const label_text = if (span < 76) (if (i == 0) "B" else "I") else translate(if (i == 0) .bold else .italic);
+            try area.text(rect(left, top, span - 39, 24), .{ .value = label_text, .size = 12.2, .font_style = .{ .bold = i == 0, .italic = i == 1 }, .color = p.ink });
+            try area.toggle(rect(left + span - 39, top + 2, 34, 20), if (i == 0) .color_bold else .color_italic, toggle);
+        }
     }
     const bounds = rect(x, y + header_h, w, picker_h);
     if (c.interactive) self.bounds = bounds;

@@ -8,10 +8,12 @@ pub const Picture = struct {
     view: UI.ImageView = .{},
 };
 const Wrapping = @import("wrapping.zig");
+const Edit = @import("edit.zig");
 const Allocator = std.mem.Allocator;
 const Doc = @This();
 pub const max_bytes = 4 * 1024 * 1024;
 const max_history = 8 * 1024 * 1024;
+const max_changes = 2048;
 const bom = "\xef\xbb\xbf";
 
 pub const Range = struct { start: usize, end: usize };
@@ -27,18 +29,69 @@ pub const Caret = struct {
     }
 };
 pub const Location = struct { row: usize, col: usize };
+// Keep native indices for cursor arithmetic. History only needs two file
+// offsets and the wrap affinity, so each immutable snapshot fits in 8 bytes.
+const SavedCaret = packed struct(u64) {
+    pos: u32,
+    anchor: u31,
+    trailing: bool,
+
+    comptime {
+        std.debug.assert(max_bytes <= std.math.maxInt(u31));
+    }
+    fn capture(c: Caret) SavedCaret {
+        return .{ .pos = @intCast(c.pos), .anchor = @intCast(c.anchor), .trailing = c.trailing };
+    }
+    fn restore(c: SavedCaret) Caret {
+        return .{ .pos = c.pos, .anchor = c.anchor, .trailing = c.trailing };
+    }
+};
+
 const Change = struct {
     start: usize,
-    removed: []u8,
-    inserted: []u8,
-    before: Caret,
-    after: Caret,
+    removed_len: u32,
+    inserted_len: u32,
+    // No pointer into this struct survives a move of the history ring.
+    // A short replacement fits in the space otherwise used by one slice.
+    payload: union { small: [inline_limit]u8, large: []u8 },
+    before: SavedCaret,
+    after: SavedCaret,
     prior: u64,
     id: u64,
 
-    fn deinit(c: Change, allocator: Allocator) void {
-        allocator.free(c.removed);
-        allocator.free(c.inserted);
+    const inline_limit = @sizeOf([]u8);
+
+    comptime {
+        // Safety builds may add a checked tag to the payload union.
+        std.debug.assert(@sizeOf(Change) <= 64 + @sizeOf(usize));
+        // Even a whole-file replacement must fit as the only change.
+        std.debug.assert(max_history >= max_bytes * 2);
+    }
+
+    fn byteCount(c: *const Change) usize {
+        return @as(usize, c.removed_len) + c.inserted_len;
+    }
+
+    fn capture(c: *Change, a: Allocator, old: []const u8, new: []const u8) !void {
+        const len = c.byteCount();
+        const dst = if (len <= inline_limit) blk: {
+            c.payload = .{ .small = undefined };
+            break :blk c.payload.small[0..len];
+        } else blk: {
+            c.payload = .{ .large = try a.alloc(u8, len) };
+            break :blk c.payload.large;
+        };
+        @memcpy(dst[0..old.len], old);
+        @memcpy(dst[old.len..], new);
+    }
+
+    fn bytes(c: *const Change) []const u8 {
+        const len = c.byteCount();
+        return if (len <= inline_limit) c.payload.small[0..len] else c.payload.large;
+    }
+
+    fn deinit(c: *const Change, allocator: Allocator) void {
+        if (c.byteCount() > inline_limit) allocator.free(c.payload.large);
     }
 };
 
@@ -66,7 +119,9 @@ image: ?Picture = null,
 binary: ?Binary = null,
 crlf: bool = false,
 has_bom: bool = false,
-original: []u8,
+// Null while the unmodified text already holds the exact file bytes.
+// A normalized file or the first edit needs its own immutable snapshot.
+saved_bytes: ?[]u8 = null,
 content: std.ArrayList(u8) = .empty,
 starts: std.ArrayList(usize) = .empty,
 caret: Caret = .{},
@@ -74,7 +129,7 @@ desired_col: ?usize = null,
 bookmarks: std.ArrayList(usize) = .empty,
 bookmarks_changed: bool = false,
 pinned: bool = false,
-history: std.ArrayList(Change) = .empty,
+history: std.Deque(Change) = .empty,
 history_pos: usize = 0,
 history_bytes: usize = 0,
 serial: u64 = 0,
@@ -89,23 +144,32 @@ reveal: bool = true,
 center_on_jump: bool = false,
 
 pub fn init(allocator: Allocator, path: []const u8, raw: []const u8) !Doc {
+    return initText(allocator, path, raw, null);
+}
+
+fn initText(allocator: Allocator, path: []const u8, raw: []const u8, transfer: ?[]u8) !Doc {
     if (raw.len > max_bytes) return error.FileTooLarge;
     if (!std.unicode.utf8ValidateSlice(raw) or std.mem.findScalar(u8, raw, 0) != null) return error.NotUtf8Text;
-    const owned_path = try allocator.dupe(u8, path);
-    const original = allocator.dupe(u8, raw) catch |err| {
-        allocator.free(owned_path);
-        return err;
+    var self: Doc = .{
+        .allocator = allocator,
+        .index = .{ .allocator = allocator },
+        .path = try allocator.dupe(u8, path),
+        .has_bom = std.mem.startsWith(u8, raw, bom),
+        .crlf = std.mem.find(u8, raw, "\r\n") != null,
     };
-    var self: Doc = .{ .allocator = allocator, .index = .{ .allocator = allocator }, .path = owned_path, .original = original, .has_bom = std.mem.startsWith(u8, raw, bom), .crlf = std.mem.find(u8, raw, "\r\n") != null };
     errdefer self.deinit();
     const data = if (self.has_bom) raw[3..] else raw;
     try self.content.ensureTotalCapacity(allocator, data.len + 1);
-    for (data, 0..) |byte, i| {
+    if (!self.crlf) {
+        self.content.appendSliceAssumeCapacity(data);
+    } else for (data, 0..) |byte, i| {
         if (byte == '\r' and i + 1 < data.len and data[i + 1] == '\n') continue;
         self.content.appendAssumeCapacity(byte);
     }
     try self.starts.ensureTotalCapacity(allocator, std.mem.countScalar(u8, data, '\n') + 1);
     self.indexLines();
+    // Accept ownership only after the last fallible operation.
+    if (self.has_bom or self.crlf) self.saved_bytes = transfer orelse try allocator.dupe(u8, raw);
     return self;
 }
 
@@ -132,13 +196,13 @@ fn opaqueHeader(bytes: []const u8) bool {
     return false;
 }
 
-/// Only the local loader may supply storage to transfer to the byte editor.
+/// Only the local loader may transfer storage to a snapshot or byte editor.
 /// An image owns its decoded pixels, not the original encoded payload.
 fn decodeFile(a: Allocator, path: []const u8, bytes: []const u8, transfer: ?[]u8) !Doc {
     const picture = UI.Image.supportsPath(path);
     if (!picture and !Binary.detect(path, bytes)) {
         if (opaqueHeader(bytes)) return error.UnsupportedFileFormat;
-        return init(a, path, bytes) catch |err| switch (err) {
+        return initText(a, path, bytes, transfer) catch |err| switch (err) {
             error.NotUtf8Text => error.UnsupportedFileFormat,
             else => err,
         };
@@ -177,7 +241,7 @@ pub fn openFile(a: Allocator, io: std.Io, path: []const u8) !Doc {
     errdefer a.free(raw);
     if (try file.readPositionalAll(io, raw, 0) != raw.len or try file.length(io) != size) return error.FileChanged;
     const tab = try decodeFile(a, path, raw, raw);
-    if (tab.binary == null) a.free(raw);
+    if (tab.binary == null and tab.saved_bytes == null) a.free(raw);
     return tab;
 }
 
@@ -189,8 +253,10 @@ pub fn syncBinary(self: *Doc) void {
 
 pub fn load(allocator: Allocator, io: std.Io, path: []const u8) !Doc {
     const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_bytes));
-    defer allocator.free(raw);
-    return init(allocator, path, raw);
+    errdefer allocator.free(raw);
+    const tab = try initText(allocator, path, raw, raw);
+    if (tab.saved_bytes == null) allocator.free(raw);
+    return tab;
 }
 
 pub fn deinit(self: *Doc) void {
@@ -204,11 +270,11 @@ pub fn deinit(self: *Doc) void {
     self.git_lines.deinit(self.allocator);
     self.semantic.clear();
     self.allocator.free(self.path);
-    self.allocator.free(self.original);
+    if (self.saved_bytes) |bytes| self.allocator.free(bytes);
     self.content.deinit(self.allocator);
     self.starts.deinit(self.allocator);
     self.bookmarks.deinit(self.allocator);
-    for (self.history.items) |change| change.deinit(self.allocator);
+    while (self.history.popBack()) |change| change.deinit(self.allocator);
     self.history.deinit(self.allocator);
 }
 
@@ -233,6 +299,11 @@ pub fn name(self: *const Doc) []const u8 {
 }
 pub fn text(self: *const Doc) [:0]const u8 {
     return self.content.items.ptr[0..self.content.items.len :0];
+}
+
+/// Borrow until the next edit or save. Background writers take a copy.
+pub fn originalBytes(self: *const Doc) []const u8 {
+    return self.saved_bytes orelse self.content.items;
 }
 pub fn selection(self: *const Doc) []const u8 {
     const s = self.caret.range();
@@ -288,7 +359,7 @@ pub fn visualHints(self: *const Doc) *const @import("inlay_hints.zig") {
 }
 
 pub fn reflow(self: *Doc, width: usize) !void {
-    if (width != 0) try self.index.update(self);
+    if (width != 0) try self.index.prepare(self);
     try self.zig_preview.update(self);
     if (self.wrapping.width != width) {
         self.desired_col = null;
@@ -340,6 +411,8 @@ pub fn fold(self: *Doc, row: usize, op: @import("folding.zig").Operation) !void 
 }
 
 pub fn move(self: *Doc, pos: usize, extend: bool) void {
+    const watch = UI.Memory.audit(self.allocator, .caret, true);
+    defer watch.end();
     self.center_on_jump = false;
     var target = @min(pos, self.content.items.len);
     while (target < self.content.items.len and self.content.items[target] & 0xc0 == 0x80) target -= 1;
@@ -365,25 +438,26 @@ pub fn offsetFrom(self: *const Doc, revision: u64, offset: usize) ?usize {
     if (revision < self.revision) {
         while (cursor > 0) {
             cursor -= 1;
-            const change = self.history.items[cursor];
+            const change = self.history.atPtr(cursor);
             if (change.prior < revision) return null;
             if (change.prior == revision) break;
         } else return null;
         // The changes above were visited newest first. Replay in edit order.
-        for (self.history.items[cursor..self.history_pos]) |change| {
-            pos = translateOffset(pos, change.start, change.removed.len, change.inserted.len) orelse return null;
+        while (cursor < self.history_pos) : (cursor += 1) {
+            const change = self.history.atPtr(cursor);
+            pos = translateOffset(pos, change.start, change.removed_len, change.inserted_len) orelse return null;
         }
     } else {
-        while (cursor < self.history.items.len) {
-            const change = self.history.items[cursor];
+        while (cursor < self.history.len) {
+            const change = self.history.atPtr(cursor);
             cursor += 1;
             if (change.id > revision) return null;
             if (change.id == revision) break;
         } else return null;
         while (cursor > self.history_pos) {
             cursor -= 1;
-            const change = self.history.items[cursor];
-            pos = translateOffset(pos, change.start, change.inserted.len, change.removed.len) orelse return null;
+            const change = self.history.atPtr(cursor);
+            pos = translateOffset(pos, change.start, change.inserted_len, change.removed_len) orelse return null;
         }
     }
     return pos;
@@ -465,6 +539,7 @@ pub fn insert(self: *Doc, data: []const u8) !void {
 }
 pub fn paste(self: *Doc, data: []const u8) !void {
     if (data.len > max_bytes) return error.FileTooLarge;
+    if (std.mem.find(u8, data, "\r\n") == null) return self.insert(data);
     const normalized = try std.mem.replaceOwned(u8, self.allocator, data, "\r\n", "\n");
     defer self.allocator.free(normalized);
     try self.insert(normalized);
@@ -498,8 +573,9 @@ pub fn setIndent(self: *Doc, width: u8, spaces: bool) void {
     if (self.tabs.size == width) return;
     std.debug.assert(width > 0 and width <= 8);
     self.tabs.size = width;
-    self.index.revision = null;
+    self.index.invalidate();
     self.wrapping.revision = null;
+    self.wrapping.changes = null;
     self.inlay_hints.clear();
     self.reveal = true;
 }
@@ -623,29 +699,23 @@ fn indentedCaret(self: *const Doc, range: Range, end: usize) Caret {
     return .{ .anchor = range.start, .pos = selection_end };
 }
 
-const LineEdit = struct {
-    row: usize,
-    removed: usize,
-    added: usize,
-};
-
 /// Keep the first affected line's start and splice only the new line starts.
 /// Capacity is reserved before changing the document so undo remains atomic.
-fn updateLineStarts(self: *Doc, lines: LineEdit, replaced: Range, inserted: []const u8) void {
-    const first = lines.row + 1;
-    if (lines.added > lines.removed) {
-        _ = self.starts.addManyAtAssumeCapacity(first, lines.added - lines.removed);
-    } else if (lines.removed > lines.added) {
-        self.starts.replaceRangeAssumeCapacity(first, lines.removed - lines.added, &.{});
+fn updateLineStarts(self: *Doc, edit: Edit) void {
+    const first = edit.row + 1;
+    if (edit.new_row > edit.old_row) {
+        _ = self.starts.addManyAtAssumeCapacity(first, edit.new_row - edit.old_row);
+    } else if (edit.old_row > edit.new_row) {
+        self.starts.replaceRangeAssumeCapacity(first, edit.old_row - edit.new_row, &.{});
     }
     var offset: usize = 0;
-    for (self.starts.items[first..][0..lines.added]) |*pos| {
-        offset = std.mem.findScalarPos(u8, inserted, offset, '\n').? + 1;
-        pos.* = replaced.start + offset;
+    for (self.starts.items[first .. edit.new_row + 1]) |*pos| {
+        offset = std.mem.findScalarPos(u8, edit.inserted, offset, '\n').? + 1;
+        pos.* = edit.offset + offset;
     }
-    const len = replaced.end - replaced.start;
-    if (len != inserted.len) {
-        for (self.starts.items[first + lines.added ..]) |*pos| pos.* = pos.* - len + inserted.len;
+    if (edit.removed.len != edit.inserted.len) {
+        for (self.starts.items[edit.new_row + 1 ..]) |*pos|
+            pos.* = pos.* - edit.removed.len + edit.inserted.len;
     }
     self.content.items.ptr[self.content.items.len] = 0;
 }
@@ -654,61 +724,47 @@ fn shift(value: usize, delta: isize, limit: usize) usize {
     return @intCast(@min(@as(isize, @intCast(limit)), @max(0, @as(isize, @intCast(value)) + delta)));
 }
 
-fn perform(self: *Doc, change: Change, direction: enum { forward, backward }) !void {
+fn perform(self: *Doc, change: *const Change, direction: enum { forward, backward }) !void {
     const forward = direction == .forward;
     const start = change.start;
-    const removed = if (forward) change.removed else change.inserted;
+    const payload = change.bytes();
+    const old = payload[0..change.removed_len];
+    const new = payload[change.removed_len..];
+    const removed = if (forward) old else new;
     const len = removed.len;
-    const inserted = if (forward) change.inserted else change.removed;
+    const inserted = if (forward) new else old;
     const total = self.content.items.len - len + inserted.len;
     if (total > max_bytes) return error.FileTooLarge;
-    const row = self.rowAt(start);
-    const lines = LineEdit{
-        .row = row,
-        .removed = self.rowAt(start + len) - row,
-        .added = std.mem.countScalar(u8, inserted, '\n'),
-    };
-    const old_end = start + len - self.startOf(row + lines.removed);
-    const at_boundary = old_end == 0 and
-        (if (inserted.len == 0) start == self.startOf(row) else inserted[inserted.len - 1] == '\n');
-    try self.starts.ensureTotalCapacity(self.allocator, self.lineCount() - lines.removed + lines.added);
-    // Reallocation copies only live bytes, not the trailing text sentinel.
-    const unchanged_tail = self.text().len -| (self.endOf(row + lines.removed) + 1);
+    const edit = Edit.init(self, start, removed, inserted);
+    try self.starts.ensureTotalCapacity(self.allocator, self.lineCount() - edit.old_row + edit.new_row);
+    if (self.saved_bytes == null) self.saved_bytes = try self.allocator.dupe(u8, self.content.items);
     try self.content.ensureTotalCapacity(self.allocator, total + 1);
-    self.semantic.edited(self.startOf(row), unchanged_tail);
     self.content.replaceRangeAssumeCapacity(start, len, inserted);
-    self.updateLineStarts(lines, .{ .start = start, .end = start + len }, inserted);
-    self.updateBookmarks(lines, start);
-    self.index.folds.edited(row, lines.removed, lines.added, at_boundary);
-    // An edit and undo can share a frame. The old revision is restored,
-    // but edited() has already discarded overlapping fold ranges.
-    self.index.revision = null;
-    self.caret = if (forward) change.after else change.before;
+    self.updateLineStarts(edit);
+    self.updateBookmarks(edit);
+    const affected = edit.rows(self.lineCount(), total);
+    self.semantic.edited(self.startOf(affected.first), total - self.startOf(affected.newEnd()));
+    self.wrapping.edited(self, affected);
+    self.index.edited(affected);
+    self.caret = (if (forward) change.after else change.before).restore();
     self.index.folds.reveal(self.rowAt(self.caret.pos));
     if (self.caret.selected()) self.index.folds.reveal(self.rowAt(self.caret.anchor));
     self.desired_col = null;
     const previous_revision = self.revision;
     self.revision = if (forward) change.id else change.prior;
-    self.inlay_hints.edited(self, previous_revision, .{
-        .row = row,
-        .start = start - self.startOf(row),
-        .removed = removed,
-        .old_row = row + lines.removed,
-        .old_end = old_end,
-        .new_row = row + lines.added,
-        .new_end = start + inserted.len - self.startOf(row + lines.added),
-    });
+    self.inlay_hints.edited(self, previous_revision, edit);
+    self.zig_preview.edited(self, previous_revision, edit);
     self.center_on_jump = false;
     self.reveal = true;
 }
 
-fn updateBookmarks(self: *Doc, lines: LineEdit, start: usize) void {
-    const row = lines.row;
-    const delta = @as(isize, @intCast(lines.added)) - @as(isize, @intCast(lines.removed));
+fn updateBookmarks(self: *Doc, edit: Edit) void {
+    const row = edit.row;
+    const delta = @as(isize, @intCast(edit.new_row)) - @as(isize, @intCast(edit.old_row));
     if (delta != 0) {
         var n: usize = 0;
         for (self.bookmarks.items) |mark| {
-            const dest = if (mark < row or (mark == row and start != self.startOf(row))) mark else @max(row, shift(mark, delta, self.lineCount() - 1));
+            const dest = if (mark < row or (mark == row and edit.start != 0)) mark else @max(row, shift(mark, delta, self.lineCount() - 1));
             if (dest != mark) self.bookmarks_changed = true;
             if (n == 0 or self.bookmarks.items[n - 1] != dest) {
                 self.bookmarks.items[n] = dest;
@@ -724,36 +780,48 @@ pub fn replace(self: *Doc, r: Range, inserted: []const u8, after: ?Caret) !void 
     if (r.start == r.end and inserted.len == 0) return;
     if (!std.unicode.utf8ValidateSlice(inserted) or std.mem.findScalar(u8, inserted, 0) != null) return error.NotUtf8Text;
     if (self.content.items.len - (r.end - r.start) + inserted.len > max_bytes) return error.FileTooLarge;
-    const old = try self.allocator.dupe(u8, self.content.items[r.start..r.end]);
-    errdefer self.allocator.free(old);
-    const data = try self.allocator.dupe(u8, inserted);
-    errdefer self.allocator.free(data);
-    try self.history.ensureUnusedCapacity(self.allocator, 1);
-    const pos = r.start + data.len;
-    const c: Change = .{
+    const pos = r.start + inserted.len;
+    const sample = UI.Memory.probe(self.allocator, .document);
+    defer sample.end();
+    const warm = inserted.len + (r.end - r.start) <= Change.inline_limit and self.saved_bytes != null and
+        (self.history_pos < self.history.buffer.len or self.history_pos == max_changes) and
+        self.content.capacity > self.content.items.len + inserted.len;
+    const watch = UI.Memory.audit(self.allocator, .edit, warm);
+    defer watch.end();
+    var c: Change = .{
         .start = r.start,
-        .removed = old,
-        .inserted = data,
-        .before = self.caret,
-        .after = after orelse .{ .pos = pos, .anchor = pos },
+        .removed_len = @intCast(r.end - r.start),
+        .inserted_len = @intCast(inserted.len),
+        .payload = undefined,
+        .before = .capture(self.caret),
+        .after = .capture(after orelse .{ .pos = pos, .anchor = pos }),
         .prior = self.revision,
         .id = self.serial + 1,
     };
-    try self.perform(c, .forward);
-    for (self.history.items[self.history_pos..]) |stale| {
-        self.history_bytes -= stale.removed.len + stale.inserted.len;
-        stale.deinit(self.allocator);
+    // The input can be a slice of the document itself. Copy it before any
+    // reallocation and keep both undo and redo intact until perform succeeds.
+    try c.capture(self.allocator, self.content.items[r.start..r.end], inserted);
+    errdefer c.deinit(self.allocator);
+    if (self.history_pos == self.history.buffer.len and self.history_pos < max_changes) {
+        // Small one-off edits (for example a multi-file rename) reserve
+        // only eight records. Sustained typing gets a batch of 256.
+        const batch = 256;
+        const next = if (self.history_pos == 0) 8 else @max(batch, self.history_pos * 2);
+        try self.history.ensureTotalCapacityPrecise(self.allocator, @min(max_changes, next));
     }
-    self.history.shrinkRetainingCapacity(self.history_pos);
+    try self.perform(&c, .forward);
+    while (self.history.len > self.history_pos) self.discardChange(self.history.popBack().?);
+    while (self.history.len >= max_changes or self.history_bytes + c.byteCount() > max_history)
+        self.discardChange(self.history.popFront().?);
     self.serial = c.id;
-    self.history.appendAssumeCapacity(c);
-    self.history_bytes += old.len + data.len;
-    while (self.history.items.len > 1 and (self.history_bytes > max_history or self.history.items.len > 2048)) {
-        const expired = self.history.orderedRemove(0);
-        self.history_bytes -= expired.removed.len + expired.inserted.len;
-        expired.deinit(self.allocator);
-    }
-    self.history_pos = self.history.items.len;
+    self.history.pushBackAssumeCapacity(c);
+    self.history_bytes += c.byteCount();
+    self.history_pos = self.history.len;
+}
+
+fn discardChange(self: *Doc, change: Change) void {
+    self.history_bytes -= change.byteCount();
+    change.deinit(self.allocator);
 }
 
 pub fn undo(self: *Doc, redo: bool) !void {
@@ -763,13 +831,13 @@ pub fn undo(self: *Doc, redo: bool) !void {
         return;
     }
     if (redo) {
-        if (self.history_pos == self.history.items.len) return;
-        const c = self.history.items[self.history_pos];
+        if (self.history_pos == self.history.len) return;
+        const c = self.history.atPtr(self.history_pos);
         try self.perform(c, .forward);
         self.history_pos += 1;
     } else {
         if (self.history_pos == 0) return;
-        const c = self.history.items[self.history_pos - 1];
+        const c = self.history.atPtr(self.history_pos - 1);
         try self.perform(c, .backward);
         self.history_pos -= 1;
     }
@@ -804,11 +872,16 @@ pub fn findMatching(self: *Doc, needle: []const u8, reverse: bool, include: bool
 }
 
 pub fn encode(self: *const Doc) ![]u8 {
+    return self.encodeAlloc(self.allocator);
+}
+
+/// A snapshot consumed by another owner must use that owner's allocator.
+pub fn encodeAlloc(self: *const Doc, a: Allocator) ![]u8 {
     if (!self.isText()) return error.NotTextDocument;
     const source = self.content.items;
     var encoded: std.ArrayList(u8) = .empty;
-    errdefer encoded.deinit(self.allocator);
-    try encoded.ensureTotalCapacity(self.allocator, source.len + 3 + (if (self.crlf) self.lineCount() - 1 else 0));
+    errdefer encoded.deinit(a);
+    try encoded.ensureTotalCapacityPrecise(a, source.len + @as(usize, if (self.has_bom) 3 else 0) + (if (self.crlf) self.lineCount() - 1 else 0));
     if (self.has_bom) encoded.appendSliceAssumeCapacity(bom);
     if (self.crlf) {
         for (source) |c| {
@@ -816,7 +889,7 @@ pub fn encode(self: *const Doc) ![]u8 {
             encoded.appendAssumeCapacity(c);
         }
     } else encoded.appendSliceAssumeCapacity(source);
-    return encoded.toOwnedSlice(self.allocator);
+    return encoded.toOwnedSlice(a);
 }
 
 /// Save a complete temporary file first. Never silently overwrite external edits.
@@ -839,7 +912,7 @@ pub fn save(self: *Doc, io: std.Io, path: []const u8, force: bool) !void {
     errdefer self.allocator.free(bytes);
     const new_path = try self.allocator.dupe(u8, path);
     errdefer self.allocator.free(new_path);
-    try @import("autosave.zig").writeFile(io, self.allocator, path, if (same_path and !force) self.original else null, bytes);
+    try @import("autosave.zig").writeFile(io, self.allocator, path, if (same_path and !force) self.originalBytes() else null, bytes);
     self.commitSave(new_path, bytes, self.revision);
 }
 
@@ -848,19 +921,18 @@ pub fn save(self: *Doc, io: std.Io, path: []const u8, force: bool) !void {
 pub fn adoptMerged(self: *Doc, bytes: []const u8) !void {
     if (!self.isText()) return error.NotTextDocument;
     if (self.dirty() or self.autosave.job != null) return error.FileChanged;
-    if (std.mem.eql(u8, self.original, bytes)) return;
+    if (std.mem.eql(u8, self.originalBytes(), bytes)) return;
     const a = self.allocator;
     var updated = try Doc.init(a, self.path, bytes);
     defer updated.deinit();
     const here = self.location();
     const pos = updated.at(@min(here.row, updated.lineCount() -| 1), here.col);
-    const original = try a.dupe(u8, bytes);
-    errdefer a.free(original);
     try self.replace(.{ .start = 0, .end = self.text().len }, updated.text(), .{ .pos = pos, .anchor = pos });
     self.has_bom = updated.has_bom;
     self.crlf = updated.crlf;
-    a.free(self.original);
-    self.original = original;
+    if (self.saved_bytes) |saved| a.free(saved);
+    self.saved_bytes = updated.saved_bytes;
+    updated.saved_bytes = null;
     self.saved_revision = self.revision;
     self.autosave = .{};
 }
@@ -871,18 +943,122 @@ pub fn commitSave(self: *Doc, new_path: []const u8, bytes: []u8, revision: u64) 
     if (self.untitled or !std.mem.eql(u8, self.path, new_path)) {
         self.analysis_root_len = null;
         if (self.bookmarks.items.len != 0) self.bookmarks_changed = true;
-        self.index.revision = null;
+        self.index.invalidate();
+        self.wrapping.changes = null;
+        self.wrapping.revision = null;
         self.inlay_hints.clear();
     }
-    self.allocator.free(self.original);
+    if (self.saved_bytes) |saved| self.allocator.free(saved);
     self.allocator.free(self.path);
     self.path = new_path;
     self.autosave.blocked = false;
     self.autosave.remote_pending = false;
     self.autosave.observed = null;
-    self.original = bytes;
+    self.saved_bytes = bytes;
     self.saved_revision = revision;
     self.untitled = false;
+}
+
+test "unchanged LF tabs share text until editing, normalized files keep original bytes" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = "const name = \"文\";\n";
+    const windows = "\xef\xbb\xbfconst name = \"文\";\r\n";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "file.zig", .data = source });
+    const path = try tmp.dir.realPathFileAlloc(t.io, "file.zig", t.allocator);
+    defer t.allocator.free(path);
+    var doc = try Doc.openFile(t.allocator, t.io, path);
+    defer doc.deinit();
+    try t.expect(doc.saved_bytes == null);
+    try t.expectEqual(doc.text().ptr, doc.originalBytes().ptr);
+    try doc.insert("// changed\n");
+    try t.expectEqualStrings(source, doc.originalBytes());
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "file.zig", .data = windows });
+    try t.expectError(error.FileChanged, doc.save(t.io, path, false));
+    try doc.undo(false);
+    try doc.adoptMerged(windows);
+    try t.expectEqualStrings(windows, doc.originalBytes());
+    try t.expectEqualStrings(source, doc.text());
+    var local = try Doc.load(t.allocator, t.io, path);
+    defer local.deinit();
+    try t.expectEqualStrings(windows, local.originalBytes());
+    try t.expectEqualStrings(source, local.text());
+}
+
+test "undo snapshots preserve wrap affinity, both selection directions and the largest offset" {
+    const t = std.testing;
+    for ([_]Caret{
+        .{ .pos = max_bytes, .anchor = 0, .trailing = true },
+        .{ .pos = 0, .anchor = max_bytes },
+        .{ .pos = max_bytes, .anchor = max_bytes, .trailing = true },
+    }) |caret| try t.expectEqual(caret, SavedCaret.capture(caret).restore());
+    var doc = try Doc.init(t.allocator, "history.txt", "abcdefgh");
+    defer doc.deinit();
+    const before = Caret{ .pos = 4, .anchor = 2, .trailing = true };
+    const after = Caret{ .pos = 1, .anchor = 5, .trailing = true };
+    doc.caret = before;
+    try doc.replace(before.range(), "x", after);
+    try t.expectEqual(after, doc.caret);
+    try doc.undo(false);
+    try t.expectEqual(before, doc.caret);
+    try doc.undo(true);
+    try t.expectEqual(after, doc.caret);
+}
+
+test "short UTF-8 edits wrap the undo queue without allocating or losing offsets" {
+    const t = std.testing;
+    var meter = t.FailingAllocator.init(t.allocator, .{});
+    var doc = try Doc.init(meter.allocator(), "text.txt", "end");
+    defer doc.deinit();
+    for (0..max_changes / 2) |_| {
+        try doc.insert("中");
+        try doc.erase(false, false);
+    }
+    meter.fail_index = meter.alloc_index;
+    meter.resize_fail_index = meter.resize_index;
+    const old = doc.revision;
+    for (0..max_changes / 2 + 3) |_| {
+        try doc.paste("中");
+        try doc.erase(false, false);
+    }
+    try t.expectEqual(max_changes, doc.history.len);
+    try t.expectEqual(max_changes * "中".len, doc.history_bytes);
+    try t.expectEqual(null, doc.offsetFrom(old, 0));
+    const latest = doc.revision;
+    try doc.undo(false);
+    try t.expectEqualStrings("中end", doc.text());
+    try t.expectEqual(4, doc.offsetFrom(latest, 1).?);
+    try doc.undo(true);
+    try t.expectEqualStrings("end", doc.text());
+    for (0..max_changes) |_| try doc.undo(false);
+    try t.expectEqual(latest - max_changes, doc.revision);
+    try doc.insert("x");
+    try doc.undo(true);
+    try t.expectEqualStrings("xend", doc.text());
+    try t.expectEqual(null, doc.offsetFrom(latest, 0));
+    try t.expectEqual(1, doc.history_bytes);
+    try t.expect(!meter.has_induced_failure);
+}
+
+test "a failed large edit preserves the redo branch and borrowed text" {
+    const t = std.testing;
+    var meter = t.FailingAllocator.init(t.allocator, .{});
+    const source = "a line long enough to require owned payload\n";
+    var doc = try Doc.init(meter.allocator(), "text.txt", source);
+    defer doc.deinit();
+    try doc.duplicateLine();
+    try doc.undo(false);
+    meter.fail_index = meter.alloc_index;
+    try t.expectError(error.OutOfMemory, doc.insert(doc.text()));
+    try t.expectEqualStrings(source, doc.text());
+    try doc.undo(true);
+    try t.expectEqualStrings(source ++ source, doc.text());
+    meter.fail_index = std.math.maxInt(usize);
+    try doc.replace(.{ .start = 0, .end = doc.text().len }, doc.text()[2..18], null);
+    try t.expectEqualStrings(source[2..18], doc.text());
+    try doc.undo(false);
+    try t.expectEqualStrings(source ++ source, doc.text());
 }
 
 test "duplicate a wrapped physical line, last line and whole selections without touching line endings" {
@@ -1025,7 +1201,7 @@ test "incremental line starts match a full scan after replacements, undo and red
         try verifyLines(&doc);
     }
     try std.testing.expectEqualStrings("first\n\nlast\n", doc.text());
-    while (doc.history_pos < doc.history.items.len) {
+    while (doc.history_pos < doc.history.len) {
         try doc.undo(true);
         try verifyLines(&doc);
     }

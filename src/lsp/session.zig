@@ -1,6 +1,7 @@
 //! One session per workspace root and server. The UI only enqueues immutable
 //! commands and consumes results. Setup, parsing and protocol I/O stay off it.
 const std = @import("std");
+const Memory = @import("zide_ui").Memory;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const api = @import("win").api;
@@ -26,9 +27,11 @@ handle: ?std.process.Child.Id = null,
 future: ?Io.Future(void) = null,
 progress: Client.Progress = .{},
 inputs: transport.Mailbox(Input, 256) = .{},
+spare_inputs: transport.MessagePool(Input) = .{},
 results: Client.Results = .{},
 
-pub fn start(a: Allocator, io: Io, opts: Options) !*Session {
+pub fn start(parent: Allocator, io: Io, opts: Options) !*Session {
+    const a = Memory.select(parent, .background);
     const self = try a.create(Session);
     errdefer a.destroy(self);
     var arena = std.heap.ArenaAllocator.init(a);
@@ -48,7 +51,7 @@ pub fn start(a: Allocator, io: Io, opts: Options) !*Session {
 
 pub fn submit(self: *Session, cmd: Command) !void {
     if (self.stop.isSet() or self.done.isSet()) return error.LanguageServerStopped;
-    const p = try Input.init(self.a);
+    const p = try self.spare_inputs.take(self.io, self.a);
     errdefer p.destroy();
     p.data = cmd;
     switch (cmd) {
@@ -80,12 +83,15 @@ pub fn destroy(self: *Session) void {
     };
     self.future.?.await(self.io);
     self.inputs.drain(self.io);
+    self.spare_inputs.deinit(self.io);
     self.results.drain(self.io);
     self.arena.promote(self.a).deinit();
     self.a.destroy(self);
 }
 
 fn run(self: *Session) void {
+    const temporary = Memory.bindTemporary(self.a);
+    defer temporary.end();
     defer self.results.readable.set(self.io);
     defer self.done.set(self.io);
     self.loop() catch |err| {
@@ -107,7 +113,7 @@ const Startup = struct {
 
 fn spawn(self: *Session, stable: Allocator, startup: *Startup) !std.process.Child {
     // Drop command-line, environment and compile database scratch immediately.
-    var arena = std.heap.ArenaAllocator.init(self.a);
+    var arena = std.heap.ArenaAllocator.init(Memory.select(self.a, .scratch));
     defer arena.deinit();
     const launch = try servers.prepare(arena.allocator(), self.io, self.opts);
     if (launch.database) |file| startup.database = try stable.dupe(u8, file);
@@ -154,7 +160,9 @@ fn loop(self: *Session) !void {
         var work = false;
         for (0..32) |_| {
             const frame = pipe.inbox.pop(self.io) orelse break;
-            defer frame.destroy();
+            const sample = Memory.probe(self.a, .background);
+            defer sample.end();
+            defer pipe.spare_frames.put(self.io, frame);
             try client.receive(frame);
             work = true;
         }
@@ -162,7 +170,9 @@ fn loop(self: *Session) !void {
         if (client.ready) {
             for (0..16) |_| {
                 const input = self.inputs.pop(self.io) orelse break;
-                defer input.destroy();
+                const sample = Memory.probe(self.a, .background);
+                defer sample.end();
+                defer self.spare_inputs.put(self.io, input);
                 try client.command(input.alloc(), input.data);
                 work = true;
             }
@@ -203,7 +213,7 @@ fn graceful(self: *Session, client: *Client, tmp: Allocator) !void {
     while (!pipe.stopped.isSet() and Io.Clock.awake.now(self.io).toMilliseconds() < until) {
         self.wake.reset();
         while (pipe.inbox.pop(self.io)) |frame| {
-            defer frame.destroy();
+            defer pipe.spare_frames.put(self.io, frame);
             if (wire.get(frame.data, "id")) |msg_id| {
                 if (msg_id == .integer and msg_id.integer == id and wire.get(frame.data, "method") == null) {
                     try pipe.send(tmp, .{ .jsonrpc = "2.0", .method = "exit" });

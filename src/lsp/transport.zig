@@ -67,12 +67,39 @@ pub fn Mailbox(comptime Item: type, comptime capacity: usize) type {
     };
 }
 
+/// The reader and consumer return only finished messages. Anything retained
+/// by an editor (completion results, diagnostics, etc.) stays independently owned.
+pub fn MessagePool(comptime Item: type) type {
+    return struct {
+        const Self = @This();
+        const limit = 32 * 1024;
+        available: Mailbox(Item, 4) = .{},
+
+        pub fn take(self: *Self, io: Io, a: Allocator) !*Item {
+            return self.available.pop(io) orelse try Item.init(a);
+        }
+
+        pub fn put(self: *Self, io: Io, item: *Item) void {
+            // Drop large parse trees and document snapshots immediately.
+            if (item.arena.queryCapacity() > limit or !item.arena.reset(.retain_capacity))
+                return item.destroy();
+            item.data = undefined;
+            self.available.push(io, item) catch item.destroy();
+        }
+
+        pub fn deinit(self: *Self, io: Io) void {
+            self.available.drain(io);
+        }
+    };
+}
+
 pub const Frame = Message(Value);
 pub const Pipe = struct {
     a: Allocator,
     io: Io,
     wake: *Io.Event,
     inbox: Mailbox(Frame, 256) = .{},
+    spare_frames: MessagePool(Frame) = .{},
     stopped: Io.Event = .unset,
     child: std.process.Child,
     reader: ?Io.Future(anyerror!void) = null,
@@ -86,7 +113,7 @@ pub const Pipe = struct {
         var buf: [32768]u8 = undefined;
         var stream = self.child.stdout.?.readerStreaming(self.io, &buf);
         while (true) {
-            const p = try Frame.init(self.a);
+            const p = try self.spare_frames.take(self.io, self.a);
             errdefer p.destroy();
             p.data = try wire.receive(&stream.interface, p.alloc());
             try self.inbox.push(self.io, p);
@@ -102,6 +129,7 @@ pub const Pipe = struct {
         }
         self.child.kill(self.io);
         self.inbox.drain(self.io);
+        self.spare_frames.deinit(self.io);
     }
     pub fn send(self: *Pipe, a: Allocator, body: anytype) !void {
         const bytes = try std.json.Stringify.valueAlloc(a, body, .{});
@@ -124,3 +152,30 @@ pub const Pipe = struct {
         try self.send(a, .{ .jsonrpc = "2.0", .id = id, .method = method, .params = params });
     }
 };
+
+test "idle LSP notifications reuse parsed message storage without retaining large responses" {
+    const t = std.testing;
+    var meter = t.FailingAllocator.init(t.allocator, .{});
+    const a = meter.allocator();
+    var pool: MessagePool(Frame) = .{};
+    defer pool.deinit(t.io);
+    const json =
+        \\{"jsonrpc":"2.0","method":"$/progress","params":{"token":"index","value":{"kind":"report","percentage":70}}}
+    ;
+    const packet = std.fmt.comptimePrint("Content-Length: {d}\r\n\r\n{s}", .{ json.len, json });
+    var warm: usize = 0;
+    for (0..104) |i| {
+        const item = try pool.take(t.io, a);
+        defer pool.put(t.io, item);
+        var reader = Io.Reader.fixed(packet);
+        item.data = try wire.receive(&reader, item.alloc());
+        try t.expectEqualStrings("$/progress", wire.string(item.data, "method").?);
+        if (i == 4) warm = meter.allocated_bytes;
+    }
+    try t.expectEqual(warm, meter.allocated_bytes);
+    const large = try pool.take(t.io, a);
+    _ = try large.alloc().alloc(u8, 96 * 1024);
+    pool.put(t.io, large);
+    try t.expectEqual(0, pool.available.len);
+    try t.expectEqual(meter.allocated_bytes, meter.freed_bytes);
+}

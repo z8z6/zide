@@ -11,6 +11,7 @@ const registry = @import("../languages/registry.zig");
 const Language = registry.Language;
 const Server = registry.Server;
 const Allocator = std.mem.Allocator;
+const Memory = @import("zide_ui").Memory;
 const Manager = @This();
 const Inlay = @import("inlay.zig");
 const HintView = @import("hint_view.zig");
@@ -57,7 +58,8 @@ semantic_ticket: u64 = 0,
 completing: ?Client.Target = null,
 automatic: bool = false,
 
-pub fn deinit(self: *Manager, a: Allocator) void {
+pub fn deinit(self: *Manager, parent: Allocator) void {
+    const a = Memory.select(parent, .background);
     for (self.slots.items) |slot| slot.session.shutdown();
     for (self.slots.items) |slot| slot.session.destroy();
     self.slots.deinit(a);
@@ -94,8 +96,8 @@ pub fn forDoc(self: *Manager, ws: *Workspace, doc: *const Doc) ?*Slot {
 }
 
 fn startSlot(self: *Manager, ws: *Workspace, workspace: []const u8, root: []const u8, service: Server, env: *const std.process.Environ.Map, ordinal: usize) !*Slot {
-    try self.slots.ensureUnusedCapacity(ws.allocator, 1);
-    var tmp = std.heap.ArenaAllocator.init(ws.allocator);
+    try self.slots.ensureUnusedCapacity(Memory.select(ws.allocator, .background), 1);
+    var tmp = std.heap.ArenaAllocator.init(Memory.select(ws.allocator, .scratch));
     defer tmp.deinit();
     const a = tmp.allocator();
     // Eclipse forbids nesting its workspace under a source tree. Its lock is
@@ -177,9 +179,10 @@ fn ensure(self: *Manager, ws: *Workspace, doc: *Doc, env: *const std.process.Env
         try flush(binding, doc, now, force);
         return slot.session;
     };
-    try self.bindings.ensureUnusedCapacity(ws.allocator, 1);
-    const copy = try ws.allocator.dupe(u8, doc.path);
-    errdefer ws.allocator.free(copy);
+    const a = Memory.select(ws.allocator, .background);
+    try self.bindings.ensureUnusedCapacity(a, 1);
+    const copy = try a.dupe(u8, doc.path);
+    errdefer a.free(copy);
     try post(slot.session, doc, .sync);
     self.bindings.appendAssumeCapacity(.{ .uid = doc.uid, .path = copy, .session = slot.session, .revision = doc.revision, .saved = doc.saved_revision });
     return slot.session;
@@ -201,7 +204,7 @@ pub fn tick(self: *Manager, ws: *Workspace, env: *const std.process.Environ.Map,
             clearSemantic(doc);
         }
         if (!s.stop.isSet() and !s.done.isSet()) s.submit(.{ .close = binding.uid }) catch {};
-        ws.allocator.free(self.bindings.swapRemove(i).path);
+        Memory.select(ws.allocator, .background).free(self.bindings.swapRemove(i).path);
     }
     i = 0;
     while (i < self.slots.items.len) {
@@ -392,7 +395,7 @@ pub fn reconfigure(self: *Manager, ws: *Workspace, server: ?Server) void {
         doc.analysis_root_len = null;
         clearSemantic(doc);
         doc.inlay_hints.clear();
-        if (doc.index.diagnostics_ready) doc.index.revision = null;
+        if (doc.index.diagnostics_ready) doc.index.invalidate();
     }
     if (serviceFor(ws, ws.doc())) |service| if (server == null or server.? == service) {
         self.ticket += 1;
@@ -404,7 +407,7 @@ pub fn restart(self: *Manager, ws: *Workspace) void {
         for (ws.tabs.items) |*doc| {
             if (self.forDoc(ws, doc) == slot) {
                 doc.analysis_root_len = null;
-                if (doc.index.diagnostics_ready) doc.index.revision = null;
+                if (doc.index.diagnostics_ready) doc.index.invalidate();
                 clearSemantic(doc);
                 doc.inlay_hints.clear();
             }
@@ -423,7 +426,7 @@ pub fn valid(self: *const Manager, doc: *const Doc, target: Client.Target) bool 
 /// owned by the document and replaced in one revision-checked operation.
 pub fn applyDiagnostics(doc: *Doc, target: Client.Target, items: []const Client.Diagnostic) !bool {
     if (doc.uid != target.uid or doc.revision != target.revision) return false;
-    try doc.index.update(doc);
+    try doc.index.prepare(doc);
     if (!doc.index.lang.usesServer()) return false;
     const list = &doc.index.issues;
     try list.ensureTotalCapacity(doc.allocator, items.len);

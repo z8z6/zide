@@ -6,6 +6,7 @@ const Options = @import("options.zig");
 const AutoSave = @This();
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const Memory = @import("zide_ui").Memory;
 
 observed: ?u64 = null,
 since: u64 = 0,
@@ -29,6 +30,7 @@ pub fn due(self: *AutoSave, options: Options, revision: u64, now: u64, focused: 
 const Write = struct {
     io: Io,
     a: Allocator,
+    document: Allocator,
     path: []const u8,
     previous: []const u8,
     bytes: []u8,
@@ -42,7 +44,7 @@ const Write = struct {
     }
     fn destroy(self: *Write) void {
         self.a.free(self.previous);
-        self.a.free(self.bytes);
+        self.document.free(self.bytes);
         self.a.free(self.path);
         self.a.destroy(self);
     }
@@ -59,11 +61,12 @@ pub fn writeFile(io: Io, a: Allocator, path: []const u8, previous: ?[]const u8, 
     try file.file.writeStreamingAll(io, bytes);
     try file.file.sync(io);
     if (previous) |original| {
-        const current = dir.readFileAlloc(io, path, a, .limited(Doc.max_bytes)) catch |err| switch (err) {
+        const scratch = Memory.select(a, .scratch);
+        const current = dir.readFileAlloc(io, path, scratch, .limited(Doc.max_bytes)) catch |err| switch (err) {
             error.FileNotFound, error.StreamTooLong => return error.FileChanged,
             else => return err,
         };
-        defer a.free(current);
+        defer scratch.free(current);
         if (!std.mem.eql(u8, original, current)) return error.FileChanged;
     }
     try file.replace(io);
@@ -71,16 +74,17 @@ pub fn writeFile(io: Io, a: Allocator, path: []const u8, previous: ?[]const u8, 
 
 pub fn start(self: *AutoSave, doc: *const Doc, io: Io) !void {
     std.debug.assert(self.job == null and !doc.untitled and doc.dirty());
-    const a = doc.allocator;
+    const a = Memory.select(doc.allocator, .background);
     const task = try a.create(Write);
     errdefer a.destroy(task);
     const path = try a.dupe(u8, doc.path);
     errdefer a.free(path);
-    const previous = try a.dupe(u8, doc.original);
+    const previous = try a.dupe(u8, doc.originalBytes());
     errdefer a.free(previous);
     const bytes = try doc.encode();
-    errdefer a.free(bytes);
-    task.* = .{ .a = a, .io = io, .path = path, .previous = previous, .bytes = bytes, .revision = doc.revision };
+    // poll swaps these bytes into the live document without another copy.
+    errdefer doc.allocator.free(bytes);
+    task.* = .{ .a = a, .document = doc.allocator, .io = io, .path = path, .previous = previous, .bytes = bytes, .revision = doc.revision };
     task.future = try io.concurrent(Write.run, .{task});
     self.job = task;
 }
@@ -97,7 +101,8 @@ pub fn finish(self: *AutoSave, doc: *Doc, wait: bool) !bool {
         return err;
     };
     std.debug.assert(std.mem.eql(u8, doc.path, task.path));
-    std.mem.swap([]u8, &doc.original, &task.bytes);
+    // A dirty text tab has already detached the saved bytes on first edit.
+    std.mem.swap([]u8, &doc.saved_bytes.?, &task.bytes);
     doc.saved_revision = task.revision;
     self.blocked = false;
     return true;
@@ -125,10 +130,10 @@ test "delay restarts on edits, only the captured revision is acknowledged, confl
     try d.insert("z");
     try t.expect(try state.finish(&d, true));
     try t.expect(d.dirty());
-    try t.expectEqualStrings("\xef\xbb\xbfxyA\r\n", d.original);
+    try t.expectEqualStrings("\xef\xbb\xbfxyA\r\n", d.originalBytes());
     const bytes = try tmp.dir.readFileAlloc(t.io, name, t.allocator, .limited(128));
     defer t.allocator.free(bytes);
-    try t.expectEqualStrings(d.original, bytes);
+    try t.expectEqualStrings(d.originalBytes(), bytes);
     try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = "changed elsewhere" });
     try state.start(&d, t.io);
     try t.expectError(error.FileChanged, state.finish(&d, true));

@@ -26,7 +26,7 @@ pub const ViewOptions = struct {
 
 device: vk.VkDevice,
 handle: vk.VkImage,
-allocation: vk.VkDeviceMemory,
+allocation: memory.Allocation,
 
 pub fn init(gpu: *const Context, options: Options) !Image {
     const device = gpu.device;
@@ -49,14 +49,14 @@ pub fn init(gpu: *const Context, options: Options) !Image {
     var requirements: vk.VkMemoryRequirements = undefined;
     vk.vkGetImageMemoryRequirements(device, handle, &requirements);
     const allocation = try memory.allocate(gpu, requirements, options.memory_properties);
-    errdefer vk.vkFreeMemory(device, allocation.handle, null);
+    errdefer allocation.deinit(device);
     try support.check(vk.vkBindImageMemory(device, handle, allocation.handle, 0), "vkBindImageMemory");
-    return .{ .device = device, .handle = handle, .allocation = allocation.handle };
+    return .{ .device = device, .handle = handle, .allocation = allocation };
 }
 
 pub fn deinit(self: Image) void {
     vk.vkDestroyImage(self.device, self.handle, null);
-    vk.vkFreeMemory(self.device, self.allocation, null);
+    self.allocation.deinit(self.device);
 }
 
 /// Accepts owned or borrowed images. The caller owns the returned view.

@@ -1,10 +1,14 @@
 const std = @import("std");
 const Doc = @import("document.zig");
 const Parser = @import("zide_ui").Zss;
+const Memory = @import("zide_ui").Memory;
 const structured = @import("structured.zig");
 const source_languages = @import("source_languages.zig");
+const Edit = @import("edit.zig");
 
 pub const Language = @import("../languages/registry.zig").Language;
+pub const max_zig_analysis_bytes = 512 * 1024;
+const background_threshold = 8 * 1024;
 
 pub fn words(comptime set: []const u8) std.StaticStringMap(void) {
     @setEvalBranchQuota(100000);
@@ -157,6 +161,16 @@ pub const Lexer = struct {
         return std.ascii.isAlphanumeric(c) or c == '_' or c >= 128;
     }
     pub fn next(self: *Lexer) ?Token {
+        return self.scan(true);
+    }
+
+    /// Folding and navigation need token boundaries, comments, literals and
+    /// directives, but do not need a syntax color for each identifier.
+    pub fn nextStructural(self: *Lexer) ?Token {
+        return self.scan(false);
+    }
+
+    fn scan(self: *Lexer, comptime classify_words: bool) ?Token {
         const s = self.line;
         while (self.pos < s.len and std.ascii.isWhitespace(s[self.pos])) {
             if (self.lang == .csv and s[self.pos] == self.delimiter) break;
@@ -164,11 +178,11 @@ pub const Lexer = struct {
         }
         if (self.pos == s.len) return null;
         const start = self.pos;
-        const kind = self.read();
+        const kind = self.read(classify_words);
         return .{ .start = start, .end = self.pos, .kind = kind };
     }
 
-    fn read(self: *Lexer) Kind {
+    fn read(self: *Lexer, comptime classify_words: bool) Kind {
         const s = self.line;
         const start = self.pos;
         const c = s[start];
@@ -262,6 +276,7 @@ pub const Lexer = struct {
             }
             if (self.lang.sourceSyntax()) return source_languages.word(self, name);
             if (c == '@') return .builtin;
+            if (!classify_words) return .normal;
             if (self.lang.foreignSyntax()) {
                 const keywords = switch (self.lang) {
                     .python => python_words,
@@ -349,6 +364,7 @@ pub const MiniLine = struct {
     width: u16 = 0,
     kind: Kind = .normal,
     state: Lexer.State = .normal,
+    declarations: source_languages.Declarations = .{},
 };
 
 pub const Import = struct {
@@ -361,7 +377,8 @@ pub const Import = struct {
     }
 };
 
-/// An index only borrows byte offsets. Rebuild when a different revision becomes active.
+/// Presentation rows are current at revision. Structural results can be
+/// pending independently. Epoch also changes on Undo which may reuse a revision.
 pub const Index = struct {
     allocator: std.mem.Allocator,
     lang: Language = .plain,
@@ -377,7 +394,23 @@ pub const Index = struct {
     zig_notes: @import("zig_notes.zig") = .{},
     mini: std.ArrayList(MiniLine) = .empty,
     revision: ?u64 = null,
+    changes: ?Edit.Rows = null,
+    epoch: u64 = 0,
+    pending: bool = false,
+    pending_since: ?u64 = null,
+    structure_generation: u64 = 0,
+    scanned_rows: usize = 0,
+    has_anchors: bool = false,
     max_columns: usize = 0,
+    // ASTs, fold candidates and analysis scratch are invalid after each update.
+    // Retain a bounded working set only while editing the active tab.
+    scratch: std.heap.ArenaAllocator.State = .{},
+    const scratch_limit = 1024 * 1024;
+
+    pub fn releaseScratch(self: *Index) void {
+        self.scratch.promote(Memory.select(self.allocator, .scratch)).deinit();
+        self.scratch = .{};
+    }
 
     pub fn issueMessage(self: *const Index, i: usize) []const u8 {
         const issue = &self.issues.items[i];
@@ -412,6 +445,7 @@ pub const Index = struct {
     }
 
     pub fn deinit(self: *Index) void {
+        self.releaseScratch();
         self.symbols.deinit(self.allocator);
         self.imports.deinit(self.allocator);
         self.issues.deinit(self.allocator);
@@ -422,23 +456,116 @@ pub const Index = struct {
         self.zig_notes.deinit(self.allocator);
         self.mini.deinit(self.allocator);
     }
-    pub fn update(self: *Index, doc: *const Doc) !void {
+    pub fn invalidate(self: *Index) void {
+        self.epoch +%= 1;
+        self.revision = null;
+        self.changes = null;
+        self.pending = false;
+    }
+
+    pub fn edited(self: *Index, rows: Edit.Rows) void {
+        self.pending_since = null;
+        self.folds.edited(rows);
+        if (self.changes) |old| {
+            self.changes = old.merge(rows);
+        } else if (self.revision != null) self.changes = rows;
+        self.revision = null;
+        self.epoch +%= 1;
+        self.pending = false;
+    }
+
+    /// Painting needs correct line states and safe source positions now.
+    /// The workspace services pending structural analysis outside the frame.
+    pub fn prepare(self: *Index, doc: *const Doc) !void {
         if (self.revision == doc.revision) return;
-        try self.outline(doc);
-        self.entries.clear();
-        if (doc.content.items.len <= 512 * 1024) {
-            if (self.lang == .cmake) try self.entries.cmake(self.allocator, doc.text()) else try self.checkSyntax(doc);
-        }
-        try self.folds.update(self.allocator, doc, self.lang, self.mini.items, self.imports.items);
-        try self.definitions.update(self.allocator, self.lang, doc.text());
-        if (self.lang == .c or self.lang == .cpp) try self.entries.native(self.allocator, &self.definitions);
+        const edit = self.changes;
+        self.changes = null;
+        self.pending = false;
+        self.revision = null;
+        if (edit != null and self.mini.items.len == edit.?.before and doc.lineCount() == edit.?.after) {
+            const rows = try self.refreshRows(doc, edit.?);
+            self.clearIssues();
+            self.diagnostics_ready = false;
+            // Small files cost less to finish here than to snapshot and dispatch.
+            if (doc.text().len >= background_threshold and self.lang != .plain) {
+                self.definitions.edited(rows);
+                self.entries.edited(rows);
+                try self.zig_notes.edited(self.allocator, rows, doc);
+                self.pending = true;
+                self.revision = doc.revision;
+                return;
+            }
+        } else try self.outline(doc);
+        try self.analyze(doc);
         self.revision = doc.revision;
+    }
+
+    /// Commands that consume exact structural data can force completion.
+    pub fn update(self: *Index, doc: *const Doc) !void {
+        try self.prepare(doc);
+        if (!self.pending) return;
+        self.revision = null;
+        self.pending = false;
+        try self.analyze(doc);
+        self.revision = doc.revision;
+    }
+
+    pub fn analyze(self: *Index, doc: *const Doc) !void {
+        const temporary = Memory.select(self.allocator, .scratch);
+        const sample = Memory.probe(temporary, .scratch);
+        defer sample.end();
+        var scratch = self.scratch.promote(temporary);
+        defer {
+            if (doc.serial == 0 or !scratch.reset(.{ .retain_with_limit = scratch_limit })) _ = scratch.reset(.free_all);
+            self.scratch = scratch.state;
+        }
+        const reusable = if (doc.serial == 0) null else scratch.allocator();
+        const temp = reusable orelse temporary;
+        self.entries.clear();
+        self.zig_notes.clear(self.allocator);
+        if (self.lang == .zig or self.lang == .zon) self.imports.clearRetainingCapacity();
+        var tree: ?std.zig.Ast = null;
+        defer if (tree) |*ast| ast.deinit(temp);
+        if (doc.content.items.len <= max_zig_analysis_bytes) {
+            switch (self.lang) {
+                .zig, .zon => {
+                    tree = try std.zig.Ast.parse(temp, doc.text(), .{ .mode = if (self.lang == .zon) .zon else .zig });
+                    try self.indexZig(temp, doc, &tree.?);
+                },
+                .cmake => try self.entries.cmake(self.allocator, doc.text()),
+                .zss => if (!self.diagnostics_ready) try self.parseZss(doc),
+                else => {},
+            }
+        }
+        try self.folds.update(self, reusable, doc, if (tree) |*ast| ast else null);
+        try self.definitions.updateWithScratch(self.allocator, &scratch, self.lang, doc.text());
+        if (self.lang == .c or self.lang == .cpp) try self.entries.native(self.allocator, &self.definitions);
+        self.structure_generation +%= 1;
+    }
+
+    /// The job owns its text and scratch. Only fully owned results can
+    /// cross this boundary. Never erase a newer language-server diagnostic.
+    pub fn accept(self: *Index, fresh: *Index) !void {
+        try self.folds.accept(self.allocator, &fresh.folds);
+        inline for (.{ "entries", "definitions", "zig_notes" }) |field| {
+            std.mem.swap(@TypeOf(@field(self, field)), &@field(self, field), &@field(fresh, field));
+        }
+        if (self.lang == .zig or self.lang == .zon) {
+            std.mem.swap(std.ArrayList(Import), &self.imports, &fresh.imports);
+        }
+        if (!self.diagnostics_ready) {
+            std.mem.swap(std.ArrayList(Issue), &self.issues, &fresh.issues);
+            std.mem.swap(std.ArrayList(u8), &self.issue_details, &fresh.issue_details);
+            self.issue_generation +%= 1;
+        }
+        self.structure_generation +%= 1;
+        self.pending = false;
     }
 
     /// Project browsing only needs symbols and thumbnail rows. Parsing the
     /// full AST and running diagnostics is reserved for open documents.
     pub fn outline(self: *Index, doc: *const Doc) !void {
-        self.revision = null;
+        self.invalidate();
         self.lang = if (doc.isText()) Language.detect(doc.path) else .plain;
         self.symbols.clearRetainingCapacity();
         self.zig_notes.clear(self.allocator);
@@ -447,75 +574,149 @@ pub const Index = struct {
         self.diagnostics_ready = false;
         self.mini.clearRetainingCapacity();
         self.max_columns = 0;
-        var state: Lexer.State = .normal;
-        var declarations: source_languages.Declarations = .{};
-        for (0..doc.lineCount()) |row| {
-            const line = doc.line(row);
-            var lexer = Lexer.forLine(self.lang, doc, row, state);
-            const first = lexer.next();
-            const indent = doc.tabs.width(line[0..if (first) |f| f.start else line.len], 0);
-            const width = if (first) |f| doc.tabs.width(line[f.start..], indent) else 0;
-            self.max_columns = @max(self.max_columns, indent + width);
-            try self.mini.append(self.allocator, .{
-                .indent = @intCast(@min(indent, 65535)),
-                .width = @intCast(@min(width, 65535)),
-                .kind = if (first) |f| f.kind else .normal,
-                .state = state,
-            });
-            if (self.lang == .zss) {
-                if (first) |f| if (f.kind == .function) try self.addSymbol(doc, row, f, .selector);
-                while (lexer.next() != null) {}
-                state = lexer.state;
-                continue;
+        self.has_anchors = false;
+        self.scanned_rows = doc.lineCount();
+        try self.mini.resize(self.allocator, doc.lineCount());
+        var cursor: Cursor = .{};
+        for (0..doc.lineCount()) |row| try self.scanLine(doc, row, &cursor);
+    }
+
+    const Cursor = struct {
+        state: Lexer.State = .normal,
+        declarations: source_languages.Declarations = .{},
+    };
+
+    fn anchored(state: Lexer.State) bool {
+        return state == .raw or state == .here_doc;
+    }
+
+    fn oldMaximum(self: *const Index, lines: []const MiniLine) bool {
+        for (lines) |m| {
+            if (m.indent == 65535 or m.width == 65535 or @as(usize, m.indent) + m.width == self.max_columns) return true;
+        }
+        return false;
+    }
+
+    fn refreshRows(self: *Index, doc: *const Doc, original: Edit.Rows) !Edit.Rows {
+        var rows = original;
+        const before = self.mini.items[rows.first];
+        var cursor: Cursor = .{ .state = before.state, .declarations = before.declarations };
+        const prev_max = self.max_columns;
+        var changed_max = self.oldMaximum(self.mini.items[rows.first..rows.oldEnd()]);
+        const symbols = self.symbols.items.len;
+        const imports = self.imports.items.len;
+        try rows.moveTail(self.allocator, &self.mini);
+        var i = rows.first;
+        while (i < rows.after) : (i += 1) {
+            if (i >= rows.newEnd()) {
+                const old = self.mini.items[i];
+                // A raw string or here-document can change its delimiter at
+                // the same byte offset. Scan through the closer in that case.
+                const header = self.lang == .csv and (i == 0 or i + rows.before == rows.after);
+                if (!header and !anchored(old.state) and std.meta.eql(old.state, cursor.state) and
+                    std.meta.eql(old.declarations, cursor.declarations)) break;
+                if (self.oldMaximum(self.mini.items[i..][0..1])) changed_max = true;
             }
-            if (self.lang.foreignSyntax()) {
-                try self.foreignOutline(doc, row, line, first, &lexer);
-                state = lexer.state;
-                continue;
-            }
-            if (self.lang.sourceSyntax()) {
-                try declarations.collect(self, doc, row, first, &lexer);
-                state = lexer.state;
-                continue;
-            }
-            if (self.lang == .csv and row == 0) {
-                var cell = first;
-                while (cell) |tok| : (cell = lexer.next()) {
-                    if (tok.kind != .field) continue;
-                    var name = tok;
-                    if (line[tok.start] == '"' and tok.end >= tok.start + 2 and line[tok.end - 1] == '"') {
-                        name.start += 1;
-                        name.end -= 1;
-                    }
-                    if (name.start < name.end) try self.addSymbol(doc, row, name, .constant);
-                }
-                state = lexer.state;
-                continue;
-            }
-            if (self.lang.structuredSyntax() or self.lang == .zon) {
-                if (structured.symbol(&lexer, first)) |symbol| try self.addSymbol(doc, row, symbol.token, symbol.kind);
-                while (lexer.next() != null) {}
-                state = lexer.state;
-                continue;
-            }
-            if (self.lang != .zig) continue;
-            var token = first orelse continue;
-            while (token.kind == .keyword) {
-                const word = line[token.start..token.end];
-                const func = std.mem.eql(u8, word, "fn");
-                const decl = std.mem.eql(u8, word, "const") or std.mem.eql(u8, word, "var");
-                const next = lexer.next() orelse break;
-                if (func or decl) {
-                    if (func or indent == 0) {
-                        const tag: SymbolKind = if (func) .function else if (next.kind == .type_name) .type_name else .constant;
-                        try self.addSymbol(doc, row, next, tag);
-                    }
-                    break;
-                }
-                token = next;
+            try self.scanLine(doc, i, &cursor);
+        }
+        self.scanned_rows = i - rows.first;
+        rows.tail = rows.after - i;
+        if (self.has_anchors and rows.new_bytes != rows.old_bytes) {
+            for (self.mini.items[i..]) |*m| switch (m.state) {
+                .raw, .here_doc => |*offset| offset.* = @intCast(rows.shiftByte(offset.*)),
+                else => {},
+            };
+        }
+        if (changed_max and self.max_columns == prev_max) {
+            self.max_columns = 0;
+            for (self.mini.items, 0..) |m, row| {
+                const width = if (m.indent == 65535 or m.width == 65535)
+                    doc.tabs.width(doc.line(row), 0)
+                else
+                    @as(usize, m.indent) + m.width;
+                self.max_columns = @max(self.max_columns, width);
             }
         }
+        inline for (.{ .{ Symbol, &self.symbols, symbols }, .{ Import, &self.imports, imports } }) |set| {
+            const rest = rows.splice(set[0], set[1], set[2]);
+            for (rest) |*item| {
+                item.row = rows.shiftRow(item.row);
+                item.start = rows.shiftByte(item.start);
+                item.end = rows.shiftByte(item.end);
+            }
+        }
+        return rows;
     }
+
+    fn scanLine(self: *Index, doc: *const Doc, row: usize, cursor: *Cursor) !void {
+        const line = doc.line(row);
+        var lexer = Lexer.forLine(self.lang, doc, row, cursor.state);
+        const first = lexer.next();
+        const indent = doc.tabs.width(line[0..if (first) |f| f.start else line.len], 0);
+        const width = if (first) |f| doc.tabs.width(line[f.start..], indent) else 0;
+        self.max_columns = @max(self.max_columns, indent + width);
+        self.mini.items[row] = .{
+            .indent = @intCast(@min(indent, 65535)),
+            .width = @intCast(@min(width, 65535)),
+            .kind = if (first) |f| f.kind else .normal,
+            .state = cursor.state,
+            .declarations = cursor.declarations,
+        };
+        if (anchored(cursor.state)) self.has_anchors = true;
+        if (self.lang == .zss) {
+            if (first) |f| if (f.kind == .function) try self.addSymbol(doc, row, f, .selector);
+            while (lexer.next() != null) {}
+            cursor.state = lexer.state;
+            return;
+        }
+        if (self.lang.foreignSyntax()) {
+            try self.foreignOutline(doc, row, line, first, &lexer);
+            cursor.state = lexer.state;
+            return;
+        }
+        if (self.lang.sourceSyntax()) {
+            try cursor.declarations.collect(self, doc, row, first, &lexer);
+            cursor.state = lexer.state;
+            return;
+        }
+        if (self.lang == .csv and row == 0) {
+            var cell = first;
+            while (cell) |tok| : (cell = lexer.next()) {
+                if (tok.kind != .field) continue;
+                var name = tok;
+                if (line[tok.start] == '"' and tok.end >= tok.start + 2 and line[tok.end - 1] == '"') {
+                    name.start += 1;
+                    name.end -= 1;
+                }
+                if (name.start < name.end) try self.addSymbol(doc, row, name, .constant);
+            }
+            cursor.state = lexer.state;
+            return;
+        }
+        if (self.lang.structuredSyntax() or self.lang == .zon) {
+            if (structured.symbol(&lexer, first)) |symbol| try self.addSymbol(doc, row, symbol.token, symbol.kind);
+            while (lexer.next() != null) {}
+            cursor.state = lexer.state;
+            return;
+        }
+        if (self.lang != .zig) return;
+        var token = first orelse return;
+        while (token.kind == .keyword) {
+            const word = line[token.start..token.end];
+            const func = std.mem.eql(u8, word, "fn");
+            const decl = std.mem.eql(u8, word, "const") or std.mem.eql(u8, word, "var");
+            const next = lexer.next() orelse break;
+            if (func or decl) {
+                if (func or indent == 0) {
+                    const tag: SymbolKind = if (func) .function else if (next.kind == .type_name) .type_name else .constant;
+                    try self.addSymbol(doc, row, next, tag);
+                }
+                break;
+            }
+            token = next;
+        }
+    }
+
     /// Keep literal import spans, not guessed filenames. The same records
     /// feed import folding and the graph. LSP resolves the selected symbol.
     fn foreignImport(self: *Index, doc: *const Doc, row: usize, line: []const u8, first: Token) !void {
@@ -555,7 +756,7 @@ pub const Index = struct {
         var item = first;
         var previous: ?Token = null;
         var found = false;
-        while (item) |tok| : (item = lexer.next()) {
+        while (item) |tok| : (item = if (found) lexer.nextStructural() else lexer.next()) {
             if (!found) if (previous) |prev| {
                 const word = line[prev.start..prev.end];
                 if (prev.kind == .keyword and (tok.kind == .normal or tok.kind == .function or tok.kind == .type_name)) {
@@ -578,20 +779,10 @@ pub const Index = struct {
         const start = doc.startOf(row);
         try self.symbols.append(self.allocator, .{ .row = row, .start = start + t.start, .end = start + t.end, .kind = kind });
     }
-    fn checkSyntax(self: *Index, doc: *const Doc) !void {
-        switch (self.lang) {
-            .zig, .zon => try self.parseZig(doc),
-            .zss => try self.parseZss(doc),
-            else => {},
-        }
-    }
-
-    fn parseZig(self: *Index, doc: *const Doc) !void {
-        var tree = try std.zig.Ast.parse(self.allocator, doc.text(), .{ .mode = if (self.lang == .zon) .zon else .zig });
-        defer tree.deinit(self.allocator);
+    fn indexZig(self: *Index, temp: std.mem.Allocator, doc: *const Doc, tree: *const std.zig.Ast) !void {
         if (self.lang == .zig) {
-            try self.entries.zig(self.allocator, doc, &tree);
-            try self.zig_notes.build(self.allocator, doc, &tree);
+            try self.entries.zig(self.allocator, doc, tree);
+            try self.zig_notes.build(self.allocator, temp, doc, tree);
         }
         // Token matching also works in a partially typed document. Quoted
         // examples and comments cannot accidentally become dependency links.
@@ -606,7 +797,8 @@ pub const Index = struct {
             if (start >= end or end > doc.text().len) continue;
             try self.imports.append(self.allocator, .{ .start = start, .end = end, .row = doc.rowAt(start), .c_include = header });
         }
-        var out = std.Io.Writer.Allocating.init(self.allocator);
+        if (self.diagnostics_ready) return;
+        var out = std.Io.Writer.Allocating.init(temp);
         defer out.deinit();
         for (tree.errors[0..@min(tree.errors.len, 64)]) |err| {
             const pos = @min(doc.content.items.len, tree.tokenStart(err.token) + tree.errorOffset(err));
@@ -629,6 +821,39 @@ pub const Index = struct {
         }
     }
 };
+
+test "warm source indexing does not grow the heap while existing edit slots suffice" {
+    const t = std.testing;
+    for ([_][2][]const u8{
+        .{ "main.zig", "// test\nconst Tag = enum { hello };\nconst label = @tagName(Tag.hello);\npub fn main() void {\n}\n" },
+        .{ "main.cpp", "// test\nstruct Child : public NS::Base {\n    int value();\n};\nint main() { return 0; }\n" },
+        .{ "main.py", "# test\nclass Child(Base):\n    def method(self):\n        return 1\n" },
+    }) |sample| {
+        var meter = t.FailingAllocator.init(t.allocator, .{});
+        var doc = try Doc.init(meter.allocator(), sample[0], sample[1]);
+        defer doc.deinit();
+        doc.zig_preview.enabled = true;
+        doc.move(3, false);
+        for (0..15) |i| {
+            if (i == 10) {
+                meter.fail_index = meter.alloc_index;
+                meter.resize_fail_index = meter.resize_index;
+            }
+            try doc.insert("x");
+            try doc.reflow(80);
+            try doc.erase(false, false);
+            try doc.reflow(80);
+        }
+        try t.expect(!meter.has_induced_failure);
+        try t.expectEqualStrings(sample[1], doc.text());
+        doc.index.releaseScratch();
+        try t.expect(doc.index.folds.ranges.items.len != 0);
+        if (doc.index.lang == .cpp) {
+            try t.expectEqualStrings("Child", doc.index.definitions.at(1).?.name);
+            try t.expectEqualStrings("Base", doc.index.definitions.at(2).?.bases[0].name);
+        }
+    }
+}
 
 test "Zig diagnostics reflect the current revision and symbols use byte offsets" {
     var doc = try Doc.init(std.testing.allocator, "demo.zig", "// 中文\npub fn main() void {\n");

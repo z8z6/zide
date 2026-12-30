@@ -1,4 +1,6 @@
 const std = @import("std");
+const Memory = @import("zide_ui").Memory;
+const memory_policy = @import("memory.zig");
 const messages = @import("../strings.zig").catalog;
 const Win = @import("win");
 const Vulkan = @import("vulkan");
@@ -60,6 +62,7 @@ controls: *ui.Controls = undefined,
 chrome: Chrome = .{},
 monitor: @import("zide_ui").components.Performance = .{},
 process_usage: Win.ProcessUsage = .{},
+style_watch: Win.DirectoryWatch = .{},
 playback: Win.PlaybackSpectrum = .{},
 overlay: Overlay = .{},
 
@@ -94,18 +97,39 @@ drag_word: ?@import("../editor/document.zig").Range = null,
 last_title: ?usize = null,
 last_dirty: bool = false,
 
-pub fn run(process: std.process.Init, window: *Window, gpu: *const Vulkan.Context) !void {
+pub fn run(host: std.process.Init, window: *Window, device: *const Vulkan.Context) !void {
+    var manager: Memory = undefined;
+    manager.init(host.gpa, memory_policy.limits);
+    const gpu = memory_policy.device(device, &manager);
+    try runManaged(host, window, &gpu, &manager);
+    // All workers have joined and renderers have released device allocations.
+    if (@hasDecl(@import("root"), "exercise") or @import("builtin").mode == .debug)
+        try manager.checkEmpty();
+}
+
+fn runManaged(host: std.process.Init, window: *Window, gpu: *const Vulkan.Context, manager: *Memory) !void {
     ui.i18n.setCatalog(messages);
-    const a = process.gpa;
+    const permanent = manager.allocator(.permanent);
+    const a = manager.allocator(.workspace);
+    const temp = Memory.bindTemporary(a);
+    defer temp.end();
+    var startup = std.heap.ArenaAllocator.init(permanent);
+    defer startup.deinit();
+    var process = host;
+    process.gpa = a;
+    process.arena = &startup;
 
     var storage = try Storage.init(process);
     defer storage.deinit(a);
-    var app: Self = .{
+    const app = try permanent.create(Self);
+    defer permanent.destroy(app);
+    app.* = .{
         .layers = .{ .storage = &storage },
         .allocator = a,
         .window = window,
         .process = process,
-        .sound = .{ .allocator = a },
+        .sound = .{ .allocator = permanent },
+        .monitor = .{ .memory_source = manager },
         .start_time = std.Io.Clock.awake.now(process.io),
     };
     try app.desk.init(process, window, gpu);
@@ -147,17 +171,21 @@ pub fn run(process: std.process.Init, window: *Window, gpu: *const Vulkan.Contex
     } else app.report(error.MissingStateDirectory);
     window.ui_zoom = app.typography.zoom();
     const issue = app.layer.ws.initial_issue;
-    app.layer.session.restore(&app) catch |err| app.report(err);
+    app.layer.session.restore(app) catch |err| app.report(err);
     if (issue) |err| app.report(err);
     for (app.layers.items()) |layer| layer.ws.matching.ignore_case = app.editor_options.ignore_case;
     app.applyIndentation();
     if (storage.problem != null) app.selectItem(.cache);
+    // Every layer uses the same stylesheet path. A single handle covers them
+    // all, and a layer switch still reads immediately even without a signal.
+    app.style_watch = Win.DirectoryWatch.init(a, std.fs.path.dirname(app.layer.styles.path) orelse ".");
+    defer app.style_watch.deinit();
     try app.reload();
     try window.startTimer(style_timer, 300);
     defer window.stopTimer(style_timer);
     try window.startTimer(animation_timer, 10);
     defer window.stopTimer(animation_timer);
-    try window.runWithIdle(&app, onEvent, onIdle);
+    try window.runWithIdle(app, onEvent, onIdle);
     app.rememberWorkspace();
 }
 
@@ -196,6 +224,11 @@ fn invalidateAppearance(self: *Self) void {
     for (self.layers.items()) |layer| layer.preview_theme = null;
     self.desk.invalidate();
     self.toasts.invalidate();
+}
+
+/// Local to a single action. Retained results belong to a layer or document.
+pub fn scratchArena(self: *const Self) std.heap.ArenaAllocator {
+    return .init(Memory.select(self.allocator, .scratch));
 }
 
 pub fn time(self: *Self) f32 {
@@ -308,6 +341,11 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
     switch (event) {
         .redraw => |size| {
             window.ime.setTarget(window.hwnd, Input.imeTarget(self));
+            const root = @import("root");
+            const audit = Memory.audit(self.allocator, .draw, s.renderer.stats.frames >= 60 and s.renderer.presenter.swapchain.extent.width == size.width and s.renderer.presenter.swapchain.extent.height == size.height);
+            defer audit.end();
+            if (@hasDecl(root, "measurePaint")) root.measurePaint(true);
+            defer if (@hasDecl(root, "measurePaint")) root.measurePaint(false);
             try Paint.redraw(self, size.width, size.height, now);
         },
         .resized => |size| {
@@ -321,7 +359,7 @@ fn onEvent(ptr: *anyopaque, window: *Window, event: Win.Event) !Win.Action {
         },
         .timer => |id| if (self.depth == 1 and s.group == null) {
             switch (id) {
-                style_timer => try self.reload(),
+                style_timer => if (self.layer.styles.due(&self.style_watch)) try self.reload(),
                 animation_timer => try self.tick(now),
                 else => {},
             }
@@ -401,15 +439,21 @@ fn tick(self: *Self, now: f32) !void {
     if (self.deck.open and Paint.stalePreview(self) != null) self.desk.main.request();
     if (self.deck.open) self.desk.closeTools() else self.desk.sync(&self.layer.frame.dock, self, onEvent) catch |err| self.report(err);
     const old_tree = self.layer.ws.tree_version;
-    if (self.remotes.pollWsl(self.allocator, self.process.io, self.layer.frame.dock.isActive(.remote) or self.overlay.mode == .search) catch false) {
-        if (self.overlay.mode == .search) self.overlay.filter(&self.layer.ws);
-        self.layer.search_panel.refresh_pending = true;
-        self.desk.invalidate();
-    }
+    // File and symbol queries never include remote profiles. Don't launch
+    // discovery for them or rerank a large file list when discovery finishes.
+    const Search = @import("search/query.zig");
+    const palette_profiles = self.overlay.mode == .search and Search.usesProfiles(self.overlay.scope, self.overlay.value());
+    const search_panel = &self.layer.search_panel;
+    const panel_profiles = Search.usesProfiles(search_panel.scope, search_panel.box.value());
+    const discover = self.layer.frame.dock.isActive(.remote) or palette_profiles or (panel_profiles and self.layer.frame.dock.isActive(.search_panel));
+    const profiles_changed = self.remotes.pollWsl(self.allocator, self.process.io, discover) catch false;
+    if (profiles_changed and panel_profiles) search_panel.refresh_pending = true;
+    if (profiles_changed) self.desk.invalidate();
     if (self.layer.visuals.classes.poll() or self.layer.visuals.memory.poll(now)) self.desk.invalidate();
     if (self.layer.frame.dock.isActive(.graph) and self.layer.visuals.markdown.poll(now)) self.desk.invalidate();
     if (self.layer.frame.dock.isActive(.browser) and self.layer.thumbnails.poll(now)) self.desk.invalidate();
-    if (try self.layer.ws.indexNext()) {
+    const indexed = try self.layer.ws.indexNext();
+    if (indexed or (profiles_changed and palette_profiles)) {
         const replaced = old_tree != self.layer.ws.tree_version;
         if (replaced) self.layer.resetBrowsers();
         if (self.overlay.mode == .search or (replaced and self.overlay.mode == .quick)) {
@@ -422,7 +466,7 @@ fn tick(self: *Self, now: f32) !void {
                 }
             };
         }
-        if (replaced or !self.layer.ws.files.indexing()) self.layer.search_panel.refresh_pending = true;
+        if (replaced or (indexed and !self.layer.ws.files.indexing())) self.layer.search_panel.refresh_pending = true;
         if (replaced or self.layer.frame.dock.isActive(.browser) or self.overlay.mode == .search) self.desk.invalidate();
     }
     if (!self.deck.open and self.layer.frame.dock.isActive(.search_panel)) {
@@ -467,6 +511,11 @@ fn tick(self: *Self, now: f32) !void {
         if (layer.blame.poll(self.process.io, self.process.environ_map, if (show_blame) layer.ws.doc() else null, api.GetTickCount64()) catch false)
             self.desk.invalidate();
         self.configureIndent(layer.ws.doc());
+        const analyzed = layer.ws.pollAnalysis(now_ms) catch |err| blk: {
+            self.layerError(layer, err);
+            break :blk false;
+        };
+        if (analyzed and layer == self.layer) self.desk.invalidate();
         Language.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
         layer.formatting.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
         RemoteEvents.poll(self, layer, api.GetTickCount64()) catch |err| self.layerError(layer, err);
@@ -890,6 +939,7 @@ pub fn act(self: *Self, action: Action) anyerror!void {
     self.controls.keyboard = null;
     self.layer.view.last_move = self.time();
     switch (action) {
+        .metrics_page => |page| self.monitor.selectPage(page),
         .image_canvas => if (doc.image) |*picture| {
             if (self.click_count == 2) picture.view.activate(.toggle);
         },
@@ -1000,7 +1050,7 @@ pub fn act(self: *Self, action: Action) anyerror!void {
         },
         .language_path => |change| try @import("preferences/language_panel.zig").edit(self, change),
         .format_setting => |op| try @import("preferences/format_panel.zig").activate(self, op),
-        .color_part, .color_role, .color_preset, .color_bold, .color_italic, .color_reset, .choose_role => try self.layer.colors_panel.act(self, action),
+        .color_part, .color_role, .color_preset, .color_opacity, .color_bold, .color_italic, .color_reset, .choose_role => try self.layer.colors_panel.act(self, action),
         .setting => |target| self.layer.settings.panel.activate(target),
         .shortcut => |target| try self.layer.settings.editShortcut(self, target.index, target.op),
         .status => |item| {
@@ -1095,7 +1145,7 @@ pub fn act(self: *Self, action: Action) anyerror!void {
         },
         .refresh_problems => {
             if (!doc.isText() or doc.start_page) return;
-            doc.index.revision = null;
+            doc.index.invalidate();
             try ws.update();
             try self.layer.language.manager.refreshDiagnostics(ws, null);
         },

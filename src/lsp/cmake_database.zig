@@ -58,7 +58,7 @@ pub fn generate(a: A, io: std.Io, opts: compilation.Options, binary: Str) !?Str 
     const w = &out.writer;
     try w.writeByte('[');
     var written = false;
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     for (config.targets) |target| {
         if (opts.cancel) |event| if (event.isSet()) return error.Canceled;

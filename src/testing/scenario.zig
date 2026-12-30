@@ -16,6 +16,8 @@ pub const Id = enum {
     editor,
     reflection,
     chrome,
+    memory,
+    idle,
     frames,
     format,
     build,
@@ -64,6 +66,8 @@ pub fn spec(id: Id) Spec {
         .frames => .fixture("ZIDE_FRAME_BENCH", "frame-bench", "/state", "/project/small.zig"),
         .reflection => .fixture("ZIDE_REFLECTION_TEST", "reflection-window", "/state", "/project/i18n.zig"),
         .chrome => .fixture("ZIDE_CHROME_TEST", "chrome-window", "/state", "/project/catalog.zig"),
+        .memory => .fixture("ZIDE_MEMORY_TEST", "memory-window", "/state", "/project/sample.zig"),
+        .idle => .fixture("ZIDE_IDLE_TEST", "idle-window", "/state", "/project/sample.zig"),
         .editor => blk: {
             const editor = comptime Spec.fixture("ZIDE_EDITOR_TEST", "editor-window", "/state", "/project/spectrum.zig");
             var conf = editor;

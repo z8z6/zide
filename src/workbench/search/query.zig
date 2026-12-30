@@ -12,11 +12,15 @@ pub const limit = 256;
 const Hit = @import("../../lsp/client.zig").Hit;
 const Registry = @import("../../remote/registry.zig");
 
+pub fn usesProfiles(scope: ui.Scope, q: []const u8) bool {
+    return q.len > 0 and (scope == .all or scope == .actions);
+}
+
 /// Both surfaces use exactly the same ranking, profile matches, and
 /// workspace-symbol precedence. Actions borrow indices until the next edit.
 pub fn collect(ws: *Workspace, scope: ui.Scope, q: []const u8, commands: anytype, registry: ?*const Registry, hits: []const Hit, out: *[limit]Action) usize {
     var count: usize = 0;
-    if (q.len > 0 and (scope == .all or scope == .actions)) if (registry) |profiles| {
+    if (usesProfiles(scope, q)) if (registry) |profiles| {
         for (0..profiles.count()) |i| {
             const p = profiles.profile(i) catch continue;
             if (ws.matching.find(p.name, q) != null or ws.matching.find(p.host, q) != null or ws.matching.equal(q, p.transport())) {
@@ -181,6 +185,8 @@ const Ranked = struct {
     }
 };
 pub fn find(ws: *Workspace, scope: ui.Scope, q: []const u8, commands: anytype, out: []Action) usize {
+    const sample = @import("zide_ui").Memory.probe(ws.allocator, .workspace);
+    defer sample.end();
     var result = Ranked{ .actions = out[0..@min(limit, out.len)], .workspace = ws, .query = q };
     const files = scope == .all or scope == .files;
     const symbols = scope == .symbols or (scope == .all and q.len > 0);

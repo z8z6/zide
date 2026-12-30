@@ -42,6 +42,18 @@ pub fn deinit(self: *Entries, a: A) void {
 pub fn clear(self: *Entries) void {
     self.items.clearRetainingCapacity();
 }
+pub fn edited(self: *Entries, rows: @import("edit.zig").Rows) void {
+    const rest = rows.splice(Point, &self.items, self.items.items.len);
+    for (rest) |*point| {
+        point.row = rows.shiftRow(point.row);
+        if (point.len != 0) point.start = rows.shiftByte(point.start);
+    }
+    // A named CMake or Zig entry can span more than one line. Never
+    // expose a name whose bytes were replaced on a later line.
+    for (self.items.items[0 .. self.items.items.len - rest.len]) |*point| {
+        if (point.start + point.len > rows.prefix_bytes) point.len = 0;
+    }
+}
 pub fn at(self: Entries, row: usize) ?Point {
     var i: usize = 0;
     var end = self.items.items.len;

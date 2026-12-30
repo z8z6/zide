@@ -1,4 +1,9 @@
 test {
+    _ = @import("editor/analysis.zig");
+    _ = @import("workbench/style_reload.zig");
+    _ = @import("workbench/git_panel.zig");
+    _ = @import("lsp/transport.zig");
+    _ = @import("workspace/remote.zig");
     _ = @import("editor/git_lines.zig");
     _ = @import("editor/record_layout/root.zig");
     _ = @import("editor/binary/model.zig");
@@ -79,6 +84,7 @@ test {
     _ = @import("index/worker.zig");
     _ = @import("remote/lsp.zig");
     _ = @import("agent/protocol.zig");
+    _ = @import("agent_main.zig");
     _ = @import("agent/storage.zig");
     _ = @import("remote/sftp_packet.zig");
     _ = @import("remote/ssh.zig");

@@ -41,8 +41,8 @@ pub const Mark = struct {
         const bases = try a.dupe(Decl.Base, self.bases);
         for (bases) |*base| {
             base.name = try a.dupe(u8, base.name);
-            base.lookup = null;
-            base.qualifier = null;
+            if (base.lookup) |name| base.lookup = try a.dupe(u8, name);
+            if (base.qualifier) |name| base.qualifier = try a.dupe(u8, name);
         }
         result.bases = bases;
         return result;
@@ -55,8 +55,31 @@ pub const Mark = struct {
 };
 
 storage: Arena.State = .{},
-items: []const Mark = &.{},
-entry_rows: []const usize = &.{},
+items: []Mark = &.{},
+entry_rows: []usize = &.{},
+
+/// Only display marks from unchanged rows while a new scan is pending.
+/// Names, owners and bases are owned by storage and survive a text move.
+pub fn edited(self: *Marks, rows: @import("edit.zig").Rows) void {
+    var n: usize = 0;
+    for (self.items) |mark| {
+        var m = mark;
+        if (m.row >= rows.oldEnd()) {
+            m.row = rows.shiftRow(m.row);
+            m.offset = rows.shiftByte(m.offset);
+        } else if (m.row >= rows.first) continue;
+        self.items[n] = m;
+        n += 1;
+    }
+    self.items.len = n;
+    n = 0;
+    for (self.entry_rows) |row| {
+        if (row >= rows.first and row < rows.oldEnd()) continue;
+        self.entry_rows[n] = if (row < rows.first) row else rows.shiftRow(row);
+        n += 1;
+    }
+    self.entry_rows.len = n;
+}
 
 pub fn supports(lang: Language) bool {
     return lang == .c or Decl.supports(lang);
@@ -68,12 +91,19 @@ pub fn deinit(self: *Marks, a: Allocator) void {
 }
 
 pub fn update(self: *Marks, a: Allocator, lang: Language, source: []const u8) !void {
-    self.deinit(a);
-    if (!supports(lang)) return;
-    var arena = Arena.init(a);
+    var scratch = Arena.init(a);
+    defer scratch.deinit();
+    return self.updateWithScratch(a, &scratch, lang, source);
+}
+
+pub fn updateWithScratch(self: *Marks, a: Allocator, scratch: *Arena, lang: Language, source: []const u8) !void {
+    if (!supports(lang)) return self.deinit(a);
+    const marks = try scan(scratch.allocator(), lang, source);
+    var arena = self.storage.promote(a);
+    self.* = .{};
     errdefer arena.deinit();
+    if (!arena.reset(.{ .retain_with_limit = 256 * 1024 })) _ = arena.reset(.free_all);
     const alloc = arena.allocator();
-    const marks = try scan(alloc, lang, source);
     // A change followed immediately by Undo can restore the revision
     // without restoring the address of the document's backing allocation.
     var visible: usize = 0;
@@ -84,16 +114,15 @@ pub fn update(self: *Marks, a: Allocator, lang: Language, source: []const u8) !v
             if (value.kind == .body) try entries.append(alloc, value.row);
             continue;
         }
-        var m = value;
-        if (!m.isType()) {
-            m.name = try alloc.dupe(u8, m.name);
-            m.owner = try alloc.dupe(u8, m.owner);
-        }
-        marks[visible] = m;
+        marks[visible] = value;
         visible += 1;
     }
+    // Discard type discovery, token and inline-method data after this pass.
+    // Persist only the marks the gutter can actually display.
+    const owned = try alloc.alloc(Mark, visible);
+    for (owned, marks[0..visible]) |*dest, mark| dest.* = try mark.copy(alloc);
     self.entry_rows = entries.items;
-    self.items = marks[0..visible];
+    self.items = owned;
     self.storage = arena.state;
 }
 

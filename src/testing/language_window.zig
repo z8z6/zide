@@ -417,7 +417,7 @@ pub fn exercise(app: *App) !void {
             if (!std.meta.eql(caret, doc.caret)) return error.BadDiagnosticCopy;
             try events.click(s, jump);
             if (doc.rowAt(doc.caret.pos) != 4) return error.BadDiagnosticJump;
-            while (doc.dirty() and doc.history.items.len > 0) {
+            while (doc.dirty() and doc.history_pos > 0) {
                 const rev = doc.revision;
                 try app.command(.undo);
                 if (doc.revision == rev) break;
@@ -450,7 +450,7 @@ pub fn exercise(app: *App) !void {
             if (o.choices.len != 1 or !std.mem.eql(u8, o.choices[0].insert, "sampleRate")) return error.BadPendingCompletion;
             try key(s, api.VK_TAB, .{});
             if (!std.mem.eql(u8, doc.text(), source)) return error.BadCompletion;
-            while (doc.history.items.len > 0 and doc.dirty()) {
+            while (doc.history_pos > 0 and doc.dirty()) {
                 const rev = doc.revision;
                 try app.command(.undo);
                 if (doc.revision == rev) break;
@@ -517,7 +517,7 @@ pub fn exercise(app: *App) !void {
             if (!doc.index.diagnostics_ready or doc.index.issues.items.len == 0) return;
             if (doc.index.issues.items[0].row != 2) return error.BadJsonDiagnostic;
             try shot(app, "lsp-json-problems");
-            while (doc.dirty() and doc.history.items.len > 0) {
+            while (doc.dirty() and doc.history_pos > 0) {
                 const rev = doc.revision;
                 try app.command(.undo);
                 if (doc.revision == rev) break;

@@ -97,7 +97,7 @@ pub fn key(self: *Tables, app: anytype, event: Win.KeyEvent) !bool {
             self.focused = false;
             const doc = app.layer.ws.doc();
             if (doc.binary) |*bin| {
-                try self.filter(bin);
+                try self.filter(app.allocator, bin);
                 if (self.matches.items.len != 0) try app.act(a(.{ .symbol = self.matches.items[0] }));
             }
         },
@@ -138,7 +138,8 @@ pub fn activate(self: *Tables, app: anytype, op: panel.Action) void {
     }
 }
 
-fn filter(self: *Tables, bin: *Binary) !void {
+// The panel reuses its filtered list across files and outlives any one model.
+fn filter(self: *Tables, owner: std.mem.Allocator, bin: *Binary) !void {
     if (!self.dirty) return;
     const links = try bin.linkage();
     self.matches.clearRetainingCapacity();
@@ -148,7 +149,7 @@ fn filter(self: *Tables, bin: *Binary) !void {
         if (self.scope) |role| if (s.role != role) continue;
         if (q.len != 0 and std.ascii.findIgnoreCase(s.name, q) == null and
             std.ascii.findIgnoreCase(links.owner(s), q) == null and std.ascii.findIgnoreCase(s.extra, q) == null) continue;
-        try self.matches.append(bin.allocator, @intCast(i));
+        try self.matches.append(owner, @intCast(i));
     }
     bin.graph.first = 0;
     self.selected = null;
@@ -186,7 +187,7 @@ fn queryBar(self: *Tables, c: ui.Canvas, box: ui.Rect, links: *const Links) !voi
     try Group.paintSingle(c, rect(right(box) - group_w - 6, field.y, group_w, field.height), &items, chosen);
 }
 
-pub fn paint(self: *Tables, id: u64, model: *Binary, c: ui.Canvas, b: ui.Rect, kind: Kind, show_info: bool) !void {
+pub fn paint(self: *Tables, owner: std.mem.Allocator, id: u64, model: *Binary, c: ui.Canvas, b: ui.Rect, kind: Kind, show_info: bool) !void {
     if (b.empty()) return;
     if (!c.interactive and (self.uid != id or self.kind != kind or self.revision != model.revision)) return;
     var preview = model.*;
@@ -202,7 +203,7 @@ pub fn paint(self: *Tables, id: u64, model: *Binary, c: ui.Canvas, b: ui.Rect, k
     var y = b.y;
     if (kind == .symbols) {
         if (!c.interactive and self.dirty) return;
-        try self.filter(bin);
+        try self.filter(owner, bin);
         const h: f32 = if (self.library != null) 58 else 33;
         try self.queryBar(c, rect(b.x, y, b.width, h), links);
         y += h;

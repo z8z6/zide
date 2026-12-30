@@ -47,7 +47,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
         return err;
     } orelse return;
     var retained = false;
-    defer if (!retained) task.destroy(app.allocator);
+    defer if (!retained) remote.release(task);
     const visible = layer == app.layer;
     defer if (visible) app.desk.invalidate();
     const ws = &layer.ws;
@@ -114,7 +114,7 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
             if (ws.findTab(file)) |i| {
                 ws.activate(i);
             } else {
-                var tab = try Doc.fromFileBytes(app.allocator, file, bytes);
+                var tab = try Doc.fromFileBytes(ws.documentAllocator(), file, bytes);
                 if (tab.binary) |*model| model.read_only = true;
                 try ws.adopt(tab);
             }
@@ -131,9 +131,9 @@ pub fn poll(app: *App, layer: *Layer, now: u64) !void {
                 .save => |q| {
                     const id = ws.findUid(q.uid) orelse return error.RemoteFileClosed;
                     const doc = &ws.tabs.items[id];
-                    const file = try paths.join(app.allocator, root, q.path);
-                    const bytes = app.allocator.dupe(u8, q.data) catch |err| {
-                        app.allocator.free(file);
+                    const file = try paths.join(doc.allocator, root, q.path);
+                    const bytes = doc.allocator.dupe(u8, q.data) catch |err| {
+                        doc.allocator.free(file);
                         return err;
                     };
                     refresh = doc.untitled or !ws.folders.equal(file, doc.path);

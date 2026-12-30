@@ -107,49 +107,57 @@ pub fn update(self: *State, app: *App, layer: *Layer, changed_status: bool, now:
 const Watch = struct {
     next: u64 = 0,
     root: ?[]u8 = null,
-    index: ?[]u8 = null,
+    index: std.ArrayList(u8) = .empty,
+    located: bool = false,
     stamp: ?i128 = null,
 
     fn deinit(self: *Watch, a: Allocator) void {
-        if (self.index) |index| a.free(index);
+        self.index.deinit(a);
         if (self.root) |root| a.free(root);
         self.* = .{};
     }
-    fn locate(a: Allocator, io: std.Io, root: []const u8) !?[]u8 {
+    // Keep one path buffer even when a project has no .git or no index yet.
+    // The next check can still discover git init, worktree moves and deletion.
+    fn locate(self: *Watch, a: Allocator, io: std.Io, root: []const u8) !bool {
         var dir: ?[]const u8 = root;
         while (dir) |d| : (dir = path.dirname(d)) {
-            const dot = try path.join(a, &.{ d, ".git" });
-            defer a.free(dot);
+            self.index.clearRetainingCapacity();
+            try path.resolveAppend(a, &self.index, &.{ d, ".git" });
+            const dot = self.index.items;
             const stat = std.Io.Dir.cwd().statFile(io, dot, .{ .follow_symlinks = false }) catch |err| switch (err) {
                 error.FileNotFound => continue,
-                else => return null,
+                else => return false,
             };
-            if (stat.kind == .directory) return try path.join(a, &.{ dot, "index" });
-            if (stat.kind != .file or stat.size > 32768) return null;
+            if (stat.kind == .directory) {
+                try self.index.appendSlice(a, path.sep_str ++ "index");
+                return true;
+            }
+            if (stat.kind != .file or stat.size >= 32768) return false;
             // Linked worktrees and submodules use a gitdir file.
-            const bytes = std.Io.Dir.cwd().readFileAlloc(io, dot, a, .limited(32768)) catch return null;
-            defer a.free(bytes);
-            if (!std.mem.startsWith(u8, bytes, "gitdir: ")) return null;
+            var buffer: [32768]u8 = undefined;
+            const bytes = std.Io.Dir.cwd().readFile(io, dot, &buffer) catch return false;
+            if (bytes.len == buffer.len or !std.mem.startsWith(u8, bytes, "gitdir: ")) return false;
             const value = std.mem.trimEnd(u8, bytes[8..], "\r\n");
             if (value.len == 0 or std.mem.startsWith(u8, value, "\\\\") or std.mem.startsWith(u8, value, "//") or
-                !std.unicode.utf8ValidateSlice(value) or std.mem.findScalar(u8, value, 0) != null) return null;
-            return try path.resolveAlloc(a, &.{ d, value, "index" });
+                !std.unicode.utf8ValidateSlice(value) or std.mem.findScalar(u8, value, 0) != null) return false;
+            self.index.clearRetainingCapacity();
+            try path.resolveAppend(a, &self.index, &.{ d, value, "index" });
+            return true;
         }
-        return null;
+        return false;
     }
     fn changed(self: *Watch, a: Allocator, io: std.Io, root: []const u8, now: u64) !bool {
         if (self.root) |old| if (!std.mem.eql(u8, root, old)) self.deinit(a);
         if (now < self.next) return false;
         self.next = now + 1100;
         if (self.root == null) self.root = try a.dupe(u8, root);
-        if (self.index == null) self.index = try locate(a, io, root);
-        const index = self.index orelse {
+        if (!self.located) self.located = try self.locate(a, io, root);
+        if (!self.located) {
             self.next = now + 8000;
             return false;
-        };
-        const stat = std.Io.Dir.cwd().statFile(io, index, .{ .follow_symlinks = false }) catch {
-            a.free(index);
-            self.index = null;
+        }
+        const stat = std.Io.Dir.cwd().statFile(io, self.index.items, .{ .follow_symlinks = false }) catch {
+            self.located = false;
             self.stamp = null;
             return false;
         };
@@ -158,3 +166,35 @@ const Watch = struct {
         return true;
     }
 };
+
+test "idle git checks reuse path storage and notice an index created later" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "project/src");
+    try tmp.dir.createDirPath(t.io, "project/.git");
+    const root = try tmp.dir.realPathFileAlloc(t.io, "project/src", t.allocator);
+    defer t.allocator.free(root);
+    var meter = t.FailingAllocator.init(t.allocator, .{});
+    const a = meter.allocator();
+    var watch: Watch = .{};
+    defer watch.deinit(a);
+    try t.expect(!try watch.changed(a, t.io, root, 0));
+    const warm = meter.allocated_bytes;
+    for (1..11) |i| try t.expect(!try watch.changed(a, t.io, root, i * 1100));
+    try t.expectEqual(warm, meter.allocated_bytes);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "project/.git/index", .data = "first" });
+    try t.expect(try watch.changed(a, t.io, root, 13000));
+    try t.expect(!try watch.changed(a, t.io, root, 15000));
+    try t.expectEqual(warm, meter.allocated_bytes);
+
+    try tmp.dir.rename("project/.git", tmp.dir, "metadata", t.io);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "project/.git", .data = "gitdir: ../metadata\n" });
+    try t.expect(!try watch.changed(a, t.io, root, 17000));
+    try t.expect(try watch.changed(a, t.io, root, 19000));
+    try tmp.dir.deleteFile(t.io, "metadata/index");
+    try t.expect(!try watch.changed(a, t.io, root, 21000));
+    const linked = meter.allocated_bytes;
+    for (1..11) |i| try t.expect(!try watch.changed(a, t.io, root, 21000 + i * 2000));
+    try t.expectEqual(linked, meter.allocated_bytes);
+}

@@ -4,6 +4,7 @@ const std = @import("std");
 const UI = @import("zide_ui");
 const Doc = @import("document.zig");
 const Runs = @import("syntax_runs.zig");
+const Edit = @import("edit.zig");
 const Item = UI.Draw.RectBatch.Item;
 const f = UI.controls.f;
 const columns = 83;
@@ -12,6 +13,8 @@ const Minimap = @This();
 items: std.ArrayList(Item) = .empty,
 width: f32 = 0,
 height: f32 = 0,
+epoch: u64 = 0,
+dirty: ?struct { first: usize, end: usize } = null,
 
 pub fn deinit(self: *Minimap, a: std.mem.Allocator) void {
     self.items.deinit(a);
@@ -19,22 +22,56 @@ pub fn deinit(self: *Minimap, a: std.mem.Allocator) void {
 
 pub fn invalidate(self: *Minimap) void {
     self.width = 0;
+    self.dirty = null;
+}
+
+/// When row count, wrapping and projection stay aligned, a localized
+/// lexical edit only changes samples inside this visual interval.
+pub fn edited(self: *Minimap, doc: *const Doc, rows: Edit.Rows) void {
+    if (self.width == 0) return;
+    if (doc.index.revision != doc.revision or self.epoch +% 1 != doc.index.epoch)
+        return self.invalidate();
+    var first = rows.first;
+    var end = @max(rows.newEnd(), first + doc.index.scanned_rows);
+    if (doc.semantic.spans.len > 0) {
+        if (doc.semantic.revision == doc.revision) return self.invalidate();
+        first = @min(first, doc.rowAt(doc.semantic.prefix));
+        end = @max(end, if (doc.semantic.suffix == 0) doc.lineCount() else doc.rowAt(doc.text().len -| doc.semantic.suffix));
+    }
+    self.dirty = .{
+        .first = doc.wrapping.visual(doc, first, 0),
+        .end = if (end >= doc.lineCount()) doc.visibleLines() else doc.wrapping.visual(doc, end, 0),
+    };
+}
+
+fn lowerBound(items: []const Item, y: f32) usize {
+    var lo: usize = 0;
+    var hi = items.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (items[mid].bounds.y < y) lo = mid + 1 else hi = mid;
+    }
+    return lo;
 }
 
 /// The caller has already brought the line index and soft wraps up to date.
 /// Movement within the same view changes only the viewport and caret marks.
 pub fn rectangles(self: *Minimap, doc: *const Doc, width: f32, height: f32) ![]const Item {
     if (width <= 14 or height <= 0) return &.{};
-    if (width == self.width and height == self.height) return self.items.items;
-    self.invalidate();
-    self.items.clearRetainingCapacity();
     const visible = doc.visibleLines();
+    const reuse = width == self.width and height == self.height;
+    if (reuse and self.dirty == null) return self.items.items;
+    errdefer self.invalidate();
+    if (!reuse) self.items.clearRetainingCapacity();
     const step = height / f(visible);
     const stride = if (height < 1) visible else @max(1, UI.controls.index(@ceil(1 / step)));
     const unit = (width - 14) / columns;
     var runs: Runs = .{};
-    var visual: usize = 0;
-    while (visual < visible) : (visual += stride) {
+    const old_len = self.items.items.len;
+    const start = if (reuse) ((self.dirty.?.first + stride - 1) / stride) * stride else 0;
+    const end = if (reuse) self.dirty.?.end else visible;
+    var visual: usize = start;
+    while (visual < end) : (visual += stride) {
         const part = doc.wrapping.line(doc, visual);
         if (doc.index.mini.items[part.row].width == 0) continue;
         const y = 9 + f(visual) * step;
@@ -49,6 +86,14 @@ pub fn rectangles(self: *Minimap, doc: *const Doc, width: f32, height: f32) ![]c
             });
         }
     }
+    if (reuse and start < end) {
+        const old = self.items.items[0..old_len];
+        const begin_item = lowerBound(old, 9 + f(start) * step);
+        const end_item = if (visual >= visible) old_len else lowerBound(old, 9 + f(visual) * step);
+        _ = Edit.replaceAppended(Item, &self.items, old_len, begin_item, end_item);
+    }
+    self.dirty = null;
+    self.epoch = doc.index.epoch;
     self.width = width;
     self.height = height;
     return self.items.items;
@@ -94,8 +139,8 @@ test "scroll keeps the minimap, wrapping, folding, editing and undo invalidate i
     doc.move(0, false);
     try doc.insert("// ");
     try doc.reflow(100);
-    const edited = try cache.rectangles(&doc, 97, 100);
-    try t.expectEqual(@as(u8, @backingInt(@import("colors.zig").Role.comment)), edited[0].color);
+    const changed = try cache.rectangles(&doc, 97, 100);
+    try t.expectEqual(@as(u8, @backingInt(@import("colors.zig").Role.comment)), changed[0].color);
     try doc.undo(false);
     try doc.reflow(100);
     try t.expectEqualSlices(Item, original, try cache.rectangles(&doc, 97, 100));
@@ -123,4 +168,40 @@ test "minimap columns follow indentation and inlays without a document edit" {
     try doc.reflow(100);
     try t.expectEqual(number, (try cache.rectangles(&doc, 97, 30))[2].bounds.x);
     try t.expect(!doc.dirty());
+}
+
+test "partial minimap updates match a fresh scan with sparse and dense samples" {
+    const t = std.testing;
+    for ([_]f32{ 2.5, 20, 31.75 }) |height| {
+        var doc = try Doc.init(t.allocator, "sample.cpp",
+            \\int first = 1;
+            \\int second = 2;
+            \\int third = 3;
+            \\int fourth = 4; */
+            \\int last = 5;
+            \\
+        );
+        defer doc.deinit();
+        try doc.reflow(80);
+        const map = &doc.wrapping.minimap;
+        _ = try map.rectangles(&doc, 110, height);
+        for ([_]usize{ 1, 1, 4, 0, 2, 3, 4, 5 }, [_][]const u8{ "/*", "*/", "int a; ", "//", "{}", "/*", "", "const auto k = 1;" }) |row, bytes| {
+            const pos = doc.startOf(row);
+            try doc.replace(.{ .start = pos, .end = if (bytes.len == 0) doc.endOf(row) else pos }, bytes, null);
+            try doc.reflow(80);
+            try t.expect(map.dirty != null);
+            var fresh: Minimap = .{};
+            defer fresh.deinit(t.allocator);
+            const expected = try fresh.rectangles(&doc, 110, height);
+            try t.expectEqualDeep(expected, try map.rectangles(&doc, 110, height));
+            try t.expect(map.dirty == null);
+        }
+        try doc.undo(false);
+        try doc.reflow(80);
+        try doc.undo(false);
+        try doc.reflow(80);
+        var fresh: Minimap = .{};
+        defer fresh.deinit(t.allocator);
+        try t.expectEqualDeep(try fresh.rectangles(&doc, 110, height), try map.rectangles(&doc, 110, height));
+    }
 }

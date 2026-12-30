@@ -56,10 +56,10 @@ const assignments = blk: {
     for (Panels.definitions, &list) |def, *entry| {
         entry.* = .{
             .id = .{ .placement = def.item },
-            .title = @import("../../strings.zig").catalog.get(.zh, def.label),
+            .title = @import("../../strings.zig").source(def.label),
             .width = 238,
             .icon = def.icon,
-            .description = @import("../../strings.zig").catalog.get(.zh, def.description),
+            .description = @import("../../strings.zig").source(def.description),
             .keywords = "固定 状态栏 位置 status pin",
         };
     }
@@ -105,7 +105,7 @@ pub const sections = [_]Panel.Section{
         .{ .id = .remote_save, .title = "远程自动保存", .description = "启用自动保存时也写入通过 SSH / WSL 打开的文件", .keywords = "remote auto save autosave ssh", .width = 46 },
         .{ .id = .parameter_hints, .title = "内联显示形参名", .description = "在函数调用的实参前显示语言服务提供的形参名称", .keywords = "inlay hints parameter names arguments LSP 函数调用 参数名称 形参名 内联提示", .width = 46 },
         .{ .id = .type_hints, .title = "内联显示推断类型", .description = "在代码中显示语言服务推断的类型，不修改源码", .keywords = "inlay hints inferred type hints LSP 类型推断 推断的类型 变量 返回值 自动类型 内联提示", .width = 46 },
-        .{ .id = .zig_notes, .title = @import("../../strings.zig").catalog.get(.zh, .zig_notes), .description = @import("../../strings.zig").catalog.get(.zh, .zig_notes_help), .keywords = "Zig comptime runtime type value inline 编译期 运行期 类型 值 背景 底纹", .width = 46 },
+        .{ .id = .zig_notes, .title = @import("../../strings.zig").source(.zig_notes), .description = @import("../../strings.zig").source(.zig_notes_help), .keywords = "Zig comptime runtime type value inline 编译期 运行期 类型 值 背景 底纹", .width = 46 },
         .{ .id = .ignore_case, .title = "搜索不区分大小写", .description = "同时应用于文件内查找、全局搜索和代码补全", .keywords = "search match case insensitive ignore case filter find completion 提示 搜索 查找 大小写 代码补全", .width = 46 },
         .{ .id = .line_blame, .title = "当前行 Git 信息", .description = "在当前行末尾显示最后修改这行的作者和提交哈希", .keywords = "git blame current line author commit hash 行尾 行末 提交 作者 哈希 责任人", .width = 46 },
         .{ .id = .wrap, .title = "代码自动折行", .description = "长行按可用宽度或指定列数显示，不改动文件", .keywords = "word wrap soft wrap 换行 自动换行", .width = 246 },

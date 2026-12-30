@@ -18,6 +18,11 @@ const view_draft = "const views = [_][]const u8{\n    \"工作台\",\n    \"代�
 const view_edit = "    \"终端\",\n};";
 const Scenarios = @import("testing/scenario.zig");
 var scenario: Scenarios.Id = .main;
+const frame_bench = @import("testing/editor_frames.zig");
+
+pub fn measurePaint(active: bool) void {
+    if (scenario == .frames) frame_bench.measurePaint(active);
+}
 
 fn statePath(comptime suffix: []const u8) []const u8 {
     const normal = comptime Scenarios.spec(.main).state ++ suffix;
@@ -287,10 +292,12 @@ pub fn main(init: std.process.Init) !void {
     scenario = try Scenarios.select(init.environ_map);
     switch (scenario) {
         .dock => try @import("testing/dock_window.zig").prepare(init),
-        .frames => try @import("testing/editor_frames.zig").prepare(init),
+        .frames => try frame_bench.prepare(init),
         .editor => try editor_probe.prepare(init),
         .reflection => try @import("testing/reflection_window.zig").prepare(init),
         .chrome => try @import("testing/chrome_window.zig").prepare(init),
+        .memory => try @import("testing/memory_window.zig").prepare(init),
+        .idle => try @import("testing/idle_window.zig").prepare(init),
         .format => try format_probe.prepare(init),
         .preferences => try prefs_probe.prepare(init),
         .llvm => try llvm_probe.checkArguments(init),
@@ -321,7 +328,10 @@ pub fn main(init: std.process.Init) !void {
         api.GetClassLongPtrW(window.hwnd, api.GCLP_HICONSM) == 0) return error.MissingWindowIcon;
     var gpu = try Vulkan.Context.init("Zide test", window.instance, window.hwnd);
     defer gpu.deinit();
-    try App.run(init, &window, &gpu);
+    var process = init;
+    var meter = frame_bench.Meter{ .child = init.gpa };
+    if (scenario == .frames) process.gpa = meter.allocator();
+    try App.run(process, &window, &gpu);
     if (scenario == .entries) try @import("testing/entry_window.zig").cleanup(init);
 }
 fn snapshot(app: *App, s: *App.Surface, name: []const u8) !void {
@@ -344,10 +354,12 @@ pub fn exercise(app: *App) !void {
         .visualization => return visual_probe.exercise(app),
         .markdown => return markdown_probe.exercise(app),
         .assets => return asset_probe.exercise(app),
-        .frames => return @import("testing/editor_frames.zig").exercise(app),
+        .frames => return frame_bench.exercise(app),
         .editor => return editor_probe.exercise(app, resize),
         .reflection => return @import("testing/reflection_window.zig").exercise(app),
         .chrome => return @import("testing/chrome_window.zig").exercise(app),
+        .memory => return @import("testing/memory_window.zig").exercise(app, resize),
+        .idle => return @import("testing/idle_window.zig").exercise(app),
         .format => return format_probe.exercise(app, resize),
         .preferences => return prefs_probe.exercise(app, resize),
         .llvm => return llvm_probe.exercise(app),

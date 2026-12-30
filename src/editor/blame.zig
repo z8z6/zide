@@ -31,12 +31,12 @@ const Query = struct {
     result: ?Batch = null,
 
     fn start(io: Io, env: *const Env, doc: *const Doc, target: Target) !*Query {
-        const a = doc.allocator;
+        const a = @import("zide_ui").Memory.select(doc.allocator, .background);
         const q = try a.create(Query);
         errdefer a.destroy(q);
         q.* = .{ .arena = .init(a), .io = io, .target = target, .path = try a.dupe(u8, doc.path) };
         errdefer a.free(q.path);
-        const bytes = if (doc.dirty()) try doc.encode() else try a.dupe(u8, doc.original);
+        const bytes = if (doc.dirty()) try doc.encodeAlloc(a) else try a.dupe(u8, doc.originalBytes());
         errdefer a.free(bytes);
         var child_env = try env.clone(a);
         errdefer child_env.deinit();

@@ -5,8 +5,6 @@ const Image = @import("image.zig");
 const support = @import("support.zig");
 
 const Swapchain = @This();
-const allocator = support.allocator;
-const allocate = support.allocate;
 const check = support.check;
 const create = support.create;
 const fail = support.fail;
@@ -19,6 +17,7 @@ pub const SwapImage = struct {
 };
 
 handle: vk.VkSwapchainKHR = null,
+host_allocator: std.mem.Allocator = support.allocator,
 extent: vk.VkExtent2D = .{},
 format: vk.VkFormat = vk.VK_FORMAT_UNDEFINED,
 present_mode: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR,
@@ -29,7 +28,7 @@ pub fn deinit(self: Swapchain, device: vk.VkDevice) void {
         vk.vkDestroySemaphore(device, image.present_ready, null);
         vk.vkDestroyImageView(device, image.view, null);
     }
-    allocator.free(self.images);
+    self.host_allocator.free(self.images);
     vk.vkDestroySwapchainKHR(device, self.handle, null);
 }
 
@@ -67,7 +66,7 @@ pub fn rebuild(self: *Swapchain, gpu: *const Context, width: u32, height: u32) !
         .oldSwapchain = self.handle,
     };
     if (self.handle != null) try check(vk.vkDeviceWaitIdle(gpu.device), "vkDeviceWaitIdle (resize)");
-    var next: Swapchain = .{ .extent = extent, .format = format.format, .present_mode = mode };
+    var next: Swapchain = .{ .host_allocator = gpu.host_allocator, .extent = extent, .format = format.format, .present_mode = mode };
     errdefer next.deinit(gpu.device);
     var swapchain_handle: vk.VkSwapchainKHR = undefined;
     const result = vk.vkCreateSwapchainKHR(gpu.device, &info, null, &swapchain_handle);
@@ -80,10 +79,10 @@ pub fn rebuild(self: *Swapchain, gpu: *const Context, width: u32, height: u32) !
 
     var count: u32 = 0;
     try check(vk.vkGetSwapchainImagesKHR(gpu.device, next.handle, &count, null), "vkGetSwapchainImagesKHR");
-    const handles = try allocate(vk.VkImage, count);
-    defer allocator.free(handles);
+    const handles = try gpu.host_allocator.alloc(vk.VkImage, count);
+    defer gpu.host_allocator.free(handles);
     try check(vk.vkGetSwapchainImagesKHR(gpu.device, next.handle, &count, handles.ptr), "vkGetSwapchainImagesKHR");
-    next.images = try allocate(SwapImage, count);
+    next.images = try gpu.host_allocator.alloc(SwapImage, count);
     @memset(next.images, .{});
     for (next.images, handles[0..count]) |*image, handle| {
         image.handle = handle;
@@ -109,8 +108,8 @@ fn surfacePresentMode(gpu: *const Context, max_images: u32) !vk.VkPresentModeKHR
         var count: u32 = 0;
         try check(vk.vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical_device, gpu.surface, &count, null), op);
         if (count == 0) return fail("The Vulkan surface reports no presentation modes.");
-        const modes = try allocate(vk.VkPresentModeKHR, count);
-        defer allocator.free(modes);
+        const modes = try gpu.host_allocator.alloc(vk.VkPresentModeKHR, count);
+        defer gpu.host_allocator.free(modes);
         const result = vk.vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical_device, gpu.surface, &count, modes.ptr);
         if (result == vk.VK_INCOMPLETE) continue;
         try check(result, op);
@@ -143,8 +142,8 @@ fn surfaceFormat(gpu: *const Context) !vk.VkSurfaceFormatKHR {
     var count: u32 = 0;
     try check(vk.vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical_device, gpu.surface, &count, null), "vkGetPhysicalDeviceSurfaceFormatsKHR");
     if (count == 0) return fail("The Vulkan surface reports no usable image formats.");
-    const formats = try allocate(vk.VkSurfaceFormatKHR, count);
-    defer allocator.free(formats);
+    const formats = try gpu.host_allocator.alloc(vk.VkSurfaceFormatKHR, count);
+    defer gpu.host_allocator.free(formats);
     try check(vk.vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical_device, gpu.surface, &count, formats.ptr), "vkGetPhysicalDeviceSurfaceFormatsKHR");
     if (count == 0) return fail("The Vulkan surface reports no usable image formats.");
     // An sRGB attachment blends linear fragment values before encoding for display.

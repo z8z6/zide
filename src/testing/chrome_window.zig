@@ -1,8 +1,12 @@
 //! Pin the animation to reproducible frames, independently of the GPU frame rate.
 const std = @import("std");
+const api = @import("win").api;
 const App = @import("../workbench/app.zig");
 const Paint = @import("../workbench/paint.zig");
 const ui = @import("../workbench/interface.zig");
+const Icons = @import("../workbench/icons.zig");
+const Scheme = @import("../editor/colors.zig");
+const Preferences = @import("../workbench/preferences/store.zig");
 const capture = @import("frame_capture.zig");
 const events = @import("input.zig");
 const scenario = @import("scenario.zig").spec(.chrome);
@@ -24,6 +28,7 @@ pub fn prepare(proc: std.process.Init) !void {
         \\        const tag = @tagName(lang);
         \\        if (tag.len == 0) @compileError("Empty tag");
         \\    }
+    ++ "\n  \t  \n" ++
         \\}
         \\
         \\pub fn Catalog(comptime T: type) type {
@@ -49,13 +54,24 @@ fn checkMidpoint(app: *App) !void {
     const strip = @import("../workbench/targets/strip.zig").bounds(bar);
     const code = app.layer.view.content();
     const edge = ui.right(app.layer.view.foldColumn());
+    const doc = app.layer.ws.doc();
+    const block = app.code_colors.palette(app.theme, .zig).color(.zig_comptime_background);
+    const value = Icons.symbol(app.theme, .constant);
+    const ty = Icons.symbol(app.theme, .type_name);
+    var saw_value = false;
+    var saw_type = false;
     var turning: usize = 0;
     var changes: usize = 0;
     var deletions: usize = 0;
     var shaded: usize = 0;
     for (s.list.commands.items, 0..) |cmd, i| {
-        if (cmd.paint != .rectangle) continue;
         const b = cmd.bounds;
+        if (cmd.paint == .icon and code.contains(.{ .x = ui.cx(b), .y = ui.cy(b) })) {
+            const icon = cmd.paint.icon;
+            if (icon.kind == value.kind and std.meta.eql(icon.color, value.color)) saw_value = true;
+            if (icon.kind == ty.kind and std.meta.eql(icon.color, ty.color)) saw_type = true;
+        }
+        if (cmd.paint != .rectangle) continue;
         const r = cmd.paint.rectangle;
         if (r.material == .button_cap and b.y < ui.bottom(bar)) {
             const stream = &s.renderer.text;
@@ -71,12 +87,18 @@ fn checkMidpoint(app: *App) !void {
             if (b.width == 3 and b.height == app.layer.view.line_height) changes += 1;
             if (b.width == 7 and b.height == 3) deletions += 1;
         }
-        if (b.x == code.x and b.width == code.width and b.height == app.layer.view.line_height)
+        if (b.x == code.x and b.width == code.width and b.height == app.layer.view.line_height) {
+            if (!std.meta.eql(r.color, block)) return error.WrongComptimeBackground;
+            const row = doc.rowAt(app.layer.view.hitTest(doc, .{ .x = code.x, .y = ui.cy(b) }).pos);
+            if (std.mem.trim(u8, doc.line(row), " \t\r").len == 0) return error.ShadedBlankLine;
+            if (!doc.index.zig_notes.lines.items[row].in_block) return error.ShadedRuntimeLine;
             shaded += 1;
+        }
     }
     if (turning != 4) return error.IncompleteTitleFace;
     if (changes != 4 or deletions != 2) return error.MisplacedGitMarks;
     if (shaded < 6) return error.MissingComptimeBackground;
+    if (!saw_type or !saw_value) return error.MissingOutlineGlyph;
 }
 
 fn frame(app: *App, progress: f32, name: []const u8) !void {
@@ -90,6 +112,38 @@ fn frame(app: *App, progress: f32, name: []const u8) !void {
     if (events.findTarget(s, .cmd(.build)) == null) return error.MissingPinnedTools;
     if (progress == 0.5 and app.render_style == .matte) try checkMidpoint(app);
     try capture.save(app.process.io, app.allocator, s.renderer, name);
+}
+
+fn checkComptimeColors(app: *App) !void {
+    const s = &app.desk.main;
+    const role = Scheme.Role.zig_comptime_background;
+    const panel = &app.layer.colors_panel;
+    app.setTheme(.dark);
+    app.setRenderStyle(.matte);
+    try app.command(.code_colors);
+    try app.act(.{ .language_group = .{ .section = .colors, .lang = .zig } });
+    try app.act(.{ .color_role = role });
+    try frame(app, 0, "comptime-picker");
+    if (events.findTarget(s, .color_bold) != null or events.findTarget(s, .color_italic) != null) return error.BackgroundFontControl;
+    const track = panel.opacity.track(panel.opacity_track);
+    try events.drag(s, try events.target(s, .color_opacity), .{ .x = track.x + track.width * 0.4, .y = ui.cy(track) }, false);
+    try events.key(s, api.VK_RIGHT, .{});
+    if (app.code_colors.rule(.dark, .zig, role).opacity != 41) return error.BadOpacityKey;
+    try events.key(s, api.VK_LEFT, .{});
+    try events.click(s, try events.target(s, .{ .color_part = .hex }));
+    try events.typeText(s, "397665");
+    try events.key(s, api.VK_RETURN, .{});
+    const settings = try Preferences.read(app.process.io, app.allocator, app.layers.storage.dir(.config).?, null);
+    const saved = settings.code_colors.rule(.dark, .zig, role);
+    if (saved.color != 0x397665 or saved.opacity != 40 or !settings.code_colors.rule(.light, .zig, role).empty()) return error.ComptimeColorNotSaved;
+    app.selectItem(.doc(0));
+    try frame(app, 0.5, "comptime-custom-editor");
+    app.selectItem(.code_colors);
+    try frame(app, 0, "comptime-custom");
+    try events.click(s, try events.target(s, .color_reset));
+    if (!app.code_colors.rule(.dark, .zig, role).empty()) return error.BadComptimeReset;
+    panel.select(.cpp);
+    if (panel.role.isBackground()) return error.ComptimeRoleLeaked;
 }
 
 pub fn exercise(app: *App) !void {
@@ -127,5 +181,6 @@ pub fn exercise(app: *App) !void {
     try frame(app, 0.5, "chrome-mica");
     app.setRenderStyle(.minimal);
     try frame(app, 0.5, "chrome-minimal");
+    try checkComptimeColors(app);
     try app.command(.quit);
 }

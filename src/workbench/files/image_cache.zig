@@ -3,6 +3,7 @@
 //! publishes images only at frame boundaries, after a worker has finished.
 const std = @import("std");
 const Image = @import("zide_ui").Image;
+const Memory = @import("zide_ui").Memory;
 const paths = @import("../../workspace/path.zig");
 const background = @import("../../background.zig");
 const Task = background.Worker(Decode);
@@ -26,8 +27,9 @@ const Decode = struct {
         const physical = try cwd.realPathFileAlloc(ctx.io, self.path, ctx.a);
         if (!paths.descendant(self.root, physical) or ctx.canceled()) return;
         // Do not retain compressed input in the long-lived worker arena.
-        const bytes = try cwd.readFileAlloc(ctx.io, physical, std.heap.page_allocator, .limited(Image.max_file_bytes + 1));
-        defer std.heap.page_allocator.free(bytes);
+        const temp = Memory.temporary();
+        const bytes = try cwd.readFileAlloc(ctx.io, physical, temp, .limited(Image.max_file_bytes + 1));
+        defer temp.free(bytes);
         if (ctx.canceled()) return;
         self.picture = try Image.decode(ctx.a, bytes, .{ .max_side = self.max_side, .max_pixels = self.max_pixels });
     }
@@ -63,7 +65,7 @@ check_index: usize = 0,
 
 pub fn deinit(self: *Cache, a: Allocator) void {
     for (self.entries.items) |e| e.task.destroy();
-    self.entries.deinit(a);
+    self.entries.deinit(Memory.select(a, .cache));
     self.* = .{ .max_side = self.max_side };
 }
 
@@ -141,10 +143,10 @@ pub fn get(self: *Cache, a: Allocator, io: std.Io, root: []const u8, path: []con
         return e.picture();
     }
     if (self.entries.items.len >= max_entries) return null;
-    const task = try Task.create(a, io);
+    const task = try Task.createFor(a, io, .cache);
     errdefer task.destroy();
     const arena = task.arena.allocator();
     task.job = .{ .path = try arena.dupe(u8, path), .root = try arena.dupe(u8, root), .max_pixels = 0, .max_side = self.max_side };
-    try self.entries.append(a, .{ .task = task });
+    try self.entries.append(Memory.select(a, .cache), .{ .task = task });
     return null;
 }

@@ -32,6 +32,8 @@ pub fn start(a: Allocator, io: std.Io, folders: *const Folders, override: ?[]con
 }
 fn scan(self: *Worker) Result {
     defer self.done.store(true, .release);
+    const temporary = @import("zide_ui").Memory.bindTemporary(self.a);
+    defer temporary.end();
     var hash: ?u64 = null;
     if (self.file) |file| {
         if (cache.load(self.a, self.io, file, &self.roots)) |cached| {

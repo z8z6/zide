@@ -148,7 +148,7 @@ pub fn paint(scene: Scene, c: ui.Canvas, region: ui.Rect) !Scene.Caption {
     return .{
         .title = try c.formatText(messages.message(.direct_import_count), .{ count, if (links.len > max_links) "+" else "" }),
         .detail = translate(.dependency_graph),
-        .empty = if (count != 0) null else if ((doc.index.lang == .zig or doc.index.lang == .zon) and doc.text().len > 512 * 1024)
+        .empty = if (count != 0) null else if ((doc.index.lang == .zig or doc.index.lang == .zon) and doc.text().len > @import("../../editor/syntax.zig").max_zig_analysis_bytes)
             translate(.only_zig_sources_up_to_512_kib_are)
         else
             translate(.no_direct_imports),

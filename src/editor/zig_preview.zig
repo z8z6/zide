@@ -29,6 +29,7 @@ enabled: bool = false,
 dirty: bool = false,
 projected: Hints = .{},
 source_generation: u64 = 0,
+structure_generation: u64 = 0,
 results: std.AutoHashMapUnmanaged(usize, Result) = .empty,
 
 fn clear(self: *Preview, a: A) void {
@@ -41,6 +42,14 @@ pub fn deinit(self: *Preview, a: A) void {
     self.clear(a);
     self.results.deinit(a);
     self.projected.deinit(a);
+}
+
+/// Keep the projected positions in step with ordinary hints. The next
+/// structural publication reconciles the labels with the newly parsed AST.
+pub fn edited(self: *Preview, doc: *const Doc, previous: u64, edit: @import("edit.zig")) void {
+    if (self.projected.revision == null) return;
+    self.clear(doc.allocator);
+    self.projected.edited(doc, previous, edit);
 }
 
 pub const Evaluation = struct {
@@ -138,7 +147,9 @@ pub fn store(self: *Preview, doc: *const Doc, offset: usize, raw: Str, now: u64)
 
 pub fn update(self: *Preview, doc: *const Doc) !void {
     const out = &self.projected;
-    if (!self.enabled or doc.index.lang != .zig or doc.index.revision != doc.revision) {
+    if (!self.enabled or doc.index.lang != .zig or doc.index.revision != doc.revision or
+        doc.index.zig_notes.lines.items.len == 0)
+    {
         if (out.revision != null) {
             self.clear(doc.allocator);
             out.clear();
@@ -148,7 +159,8 @@ pub fn update(self: *Preview, doc: *const Doc) !void {
     const raw = &doc.inlay_hints;
     if (out.revision != doc.revision) {
         self.clear(doc.allocator);
-    } else if (!self.dirty and self.source_generation == raw.generation) return;
+    } else if (!self.dirty and self.source_generation == raw.generation and
+        self.structure_generation == doc.index.structure_generation) return;
     out.items.clearRetainingCapacity();
     out.revision = null;
     const a = doc.allocator;
@@ -196,6 +208,7 @@ pub fn update(self: *Preview, doc: *const Doc) !void {
     out.generation = (out.generation +% 1) | (1 << 63);
     out.revision = doc.revision;
     self.source_generation = raw.generation;
+    self.structure_generation = doc.index.structure_generation;
     self.dirty = false;
 }
 

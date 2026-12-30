@@ -172,15 +172,21 @@ pub fn apply(self: *Folds, row: usize, op: Operation) void {
 
 /// Preserve untouched blocks when edits shift the file. An edit through a
 /// fold opens it, so a backspace across its boundary never hides the change.
-pub fn edited(self: *Folds, first: usize, removed: usize, added: usize, at_boundary: bool) void {
+pub fn edited(self: *Folds, rows: @import("edit.zig").Rows) void {
     if (self.ranges.items.len == 0) return;
     var keep: usize = 0;
     for (self.ranges.items) |before| {
         var r = before;
-        if (r.first > first + removed or (at_boundary and r.first == first + removed)) {
-            r.first = r.first - removed + added;
-            r.last = r.last - removed + added;
-        } else if (r.last >= first) continue;
+        if (r.first >= rows.oldEnd()) {
+            r.first = rows.shiftRow(r.first);
+            r.last = rows.shiftRow(r.last);
+        } else if (r.last >= rows.first) {
+            if (r.manual or r.first >= rows.first or r.last < rows.oldEnd()) continue;
+            // The body moved but neither boundary was edited. Keep its
+            // gutter action visible until structural analysis confirms it.
+            r.last = rows.shiftRow(r.last);
+            r.closed = false;
+        }
         self.ranges.items[keep] = r;
         keep += 1;
     }
@@ -298,9 +304,48 @@ const Structure = struct {
     }
 };
 
-/// Run once per document revision, never for closed-file thumbnails. Skip
-/// literals and comments with the same lexer used to color the document.
-pub fn update(self: *Folds, a: Allocator, doc: *const Doc, lang: syntax.Language, mini: []const syntax.MiniLine, imports: []const syntax.Import) !void {
+/// Reuse parsed tokens when available. On large or unfinished Zig files
+/// only delimiters can affect the stack. Let the shared lexer skip quoted
+/// text and comments, including escaped quotes and multiline strings.
+const ZigTokens = struct {
+    tree: ?*const std.zig.Ast,
+    cursor: std.zig.Ast.TokenIndex = 0,
+
+    fn next(self: *ZigTokens, lexer: *syntax.Lexer) ?syntax.Token {
+        const tree = self.tree orelse return scan(lexer);
+        const base = lexer.base;
+        while (self.cursor < tree.tokens.len) {
+            const pos = tree.tokenStart(self.cursor);
+            if (pos >= base + lexer.line.len) break;
+            const tag = tree.tokenTag(self.cursor);
+            self.cursor += 1;
+            switch (tag) {
+                .l_brace, .r_brace, .l_bracket, .r_bracket, .l_paren, .r_paren => return .{ .start = pos - base, .end = pos - base + 1, .kind = .punctuation },
+                else => {},
+            }
+        }
+        return null;
+    }
+
+    fn scan(lexer: *syntax.Lexer) ?syntax.Token {
+        while (lexer.pos < lexer.line.len) {
+            switch (lexer.line[lexer.pos]) {
+                '{', '}', '[', ']', '(', ')' => return lexer.nextStructural(),
+                '"', '\'', '/', '\\' => _ = lexer.nextStructural(),
+                else => lexer.pos += 1,
+            }
+        }
+        return null;
+    }
+};
+
+pub fn update(self: *Folds, index: *const syntax.Index, scratch: ?Allocator, doc: *const Doc, tree: ?*const std.zig.Ast) !void {
+    const lang = index.lang;
+    const imports = index.imports.items;
+    const persistent = index.allocator;
+    const a = scratch orelse persistent;
+    const parsed = if (tree != null and tree.?.errors.len == 0) tree else null;
+    var zig_tokens: ?ZigTokens = if (lang == .zig or parsed != null) .{ .tree = parsed } else null;
     var found: std.ArrayList(Range) = .empty;
     defer found.deinit(a);
     // A blank line or intervening declaration starts a new import group.
@@ -327,11 +372,11 @@ pub fn update(self: *Folds, a: Allocator, doc: *const Doc, lang: syntax.Language
     var comment: ?usize = null;
     var multi: ?usize = null;
     var run: ?struct { first: usize, kind: syntax.Kind } = null;
-    if (lang != .plain) for (mini, 0..) |m, row| {
+    if (lang != .plain) for (index.mini.items, 0..) |m, row| {
         const line = doc.line(row);
         if (m.width != 0) last_content = row;
         if (lang.structuredSyntax()) try structure.line(a, &found, lang, row, line, m);
-        if (lang != .python and !lang.structuredSyntax() and !lang.sourceSyntax() and m.state == .normal and std.mem.findAny(u8, line, "{}()[]/#\"\\") == null) {
+        if (zig_tokens == null and lang != .python and !lang.structuredSyntax() and !lang.sourceSyntax() and m.state == .normal and std.mem.findAny(u8, line, "{}()[]/#\"\\") == null) {
             if (run) |r| try add(&found, a, r.first, row - 1);
             run = null;
             continue;
@@ -339,7 +384,12 @@ pub fn update(self: *Folds, a: Allocator, doc: *const Doc, lang: syntax.Language
         var lexer = syntax.Lexer.forLine(lang, doc, row, m.state);
         var last: ?u8 = null;
         var single: ?syntax.Kind = null;
-        while (lexer.next()) |tok| {
+        if (zig_tokens != null) {
+            // Ordinary line comments do not appear in the Zig token stream.
+            if (m.kind == .comment) single = .comment;
+            if (m.kind == .literal and lang == .zig and std.mem.startsWith(u8, std.mem.trimStart(u8, line, &std.ascii.whitespace), "\\\\")) single = .literal;
+        }
+        while (if (zig_tokens) |*tokens| tokens.next(&lexer) else lexer.nextStructural()) |tok| {
             const value = line[tok.start..tok.end];
             if (lang == .cmake or lang == .html or lang == .xml or lang == .maven or lang == .shell) try structure.element(a, &found, lang, row, value, tok.kind);
             if (last == null and tok.kind == .builtin and value[0] == '#' and (lang == .cpp or lang == .c or lang == .csharp)) {
@@ -428,10 +478,21 @@ pub fn update(self: *Folds, a: Allocator, doc: *const Doc, lang: syntax.Language
         for (structure.opened.items) |entry| try add(&found, a, entry.row, structure.last_content);
     }
 
+    try self.install(persistent, a, &found, scratch == null, false);
+}
+
+/// Preserve the live selection and collapsed state, including user actions
+/// performed after the snapshot left the editor thread.
+pub fn accept(self: *Folds, a: Allocator, fresh: *Folds) !void {
+    try self.install(a, a, &fresh.ranges, true, true);
+}
+
+fn install(self: *Folds, persistent: Allocator, a: Allocator, found: *std.ArrayList(Range), take: bool, sorted: bool) !void {
+    const original = found.items.len;
     for (self.ranges.items) |r| if (r.manual and r.closed) {
         try found.append(a, r);
     };
-    std.mem.sort(Range, found.items, {}, Range.less);
+    if (!sorted or found.items.len != original) std.mem.sort(Range, found.items, {}, Range.less);
     // Keep one unambiguous (outermost) action per gutter row.
     var n: usize = 0;
     var old: usize = 0;
@@ -446,9 +507,18 @@ pub fn update(self: *Folds, a: Allocator, doc: *const Doc, lang: syntax.Language
         n += 1;
     }
     found.items.len = n;
-    try self.spans.ensureTotalCapacity(a, n);
-    std.mem.swap(std.ArrayList(Range), &self.ranges, &found);
+    try self.spans.ensureTotalCapacity(persistent, n);
+    if (take) {
+        std.mem.swap(std.ArrayList(Range), &self.ranges, found);
+    } else {
+        try self.ranges.resize(persistent, n);
+        @memcpy(self.ranges.items, found.items);
+    }
+    const had_hidden_rows = self.spans.items.len != 0;
+    const old_generation = self.generation;
     self.project();
+    // Publishing new gutter actions alone does not alter the projection.
+    if (!had_hidden_rows and self.spans.items.len == 0) self.generation = old_generation;
 }
 
 test "fold projection, nested state, navigation and edits use physical positions" {
@@ -482,6 +552,36 @@ test "fold projection, nested state, navigation and edits use physical positions
     try t.expectEqual(3, doc.location().row);
     try t.expectEqual(doc.lineCount(), doc.visibleLines());
     try t.expect(!doc.dirty());
+}
+
+test "Zig folding without an AST skips the same literal and comment delimiters" {
+    const t = std.testing;
+    var doc = try Doc.init(t.allocator, "example.zig",
+        \\fn example() void {
+        \\    // )
+        \\    // }
+        \\    const text =
+        \\        \\[
+        \\        \\}
+        \\    ;
+        \\    if (10 / 2 > 0) {
+        \\        _ = "\" }"; // ]
+        \\        _ = '{';
+        \\        _ = text;
+        \\    }
+        \\}
+    );
+    defer doc.deinit();
+    try doc.index.update(&doc);
+    try t.expectEqual(0, doc.index.issues.items.len);
+    try t.expectEqual(12, doc.index.folds.at(0).?.last);
+    try t.expectEqual(2, doc.index.folds.at(1).?.last);
+    try t.expectEqual(5, doc.index.folds.at(4).?.last);
+    try t.expectEqual(11, doc.index.folds.at(7).?.last);
+    var scanned: Folds = .{};
+    defer scanned.deinit(t.allocator);
+    try scanned.update(&doc.index, null, &doc, null);
+    try t.expectEqualDeep(doc.index.folds.ranges.items, scanned.ranges.items);
 }
 
 test "Python suites, docstrings and comments are distinct fold targets" {

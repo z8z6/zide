@@ -73,33 +73,22 @@ pub fn invalidate(self: *Hints) void {
     for (self.pages.items) |*entry| entry.used = null;
 }
 
-/// Half-open replacement in source bytes relative to the respective lines.
-/// The unchanged suffix starts at (old_row, old_end) before the edit, and
-/// at (new_row, new_end) afterwards.
-pub const Edit = struct {
-    row: usize,
-    start: usize,
-    removed: []const u8,
-    old_row: usize,
-    old_end: usize,
-    new_row: usize,
-    new_end: usize,
+pub const Edit = @import("edit.zig");
 
-    // Renaming or backspacing part of a word need not remove its label.
-    // Don't transfer labels across a removed separator or a deleted word.
-    fn wordAnchor(self: Edit, item: *const Item, bytes: []const u8) ?usize {
-        if (self.row != self.old_row or self.row != self.new_row) return null;
-        const at = switch (item.kind) {
-            .type_hint => if (item.byte == self.old_end and self.new_end > 0 and
-                identifierByte(bytes[self.new_end - 1])) self.new_end else return null,
-            .parameter => if (item.byte == self.start and self.start < bytes.len and
-                identifierByte(bytes[self.start])) self.start else return null,
-        };
-        for (self.removed) |ch| if (!identifierByte(ch)) return null;
-        for (bytes[self.start..self.new_end]) |ch| if (!identifierByte(ch)) return null;
-        return at;
-    }
-};
+// Renaming or backspacing part of a word need not remove its label.
+// Don't transfer labels across a removed separator or a deleted word.
+fn wordAnchor(self: Edit, item: *const Item, bytes: []const u8) ?usize {
+    if (self.row != self.old_row or self.row != self.new_row) return null;
+    const at = switch (item.kind) {
+        .type_hint => if (item.byte == self.old_end and self.new_end > 0 and
+            identifierByte(bytes[self.new_end - 1])) self.new_end else return null,
+        .parameter => if (item.byte == self.start and self.start < bytes.len and
+            identifierByte(bytes[self.start])) self.start else return null,
+    };
+    for (self.removed) |ch| if (!identifierByte(ch)) return null;
+    for (bytes[self.start..self.new_end]) |ch| if (!identifierByte(ch)) return null;
+    return at;
+}
 
 fn identifierByte(ch: u8) bool {
     return ch >= 0x80 or std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$';
@@ -129,7 +118,7 @@ pub fn edited(self: *Hints, doc: *const Doc, previous: u64, e: Edit) void {
         else if (right)
             e.new_end + (item.byte - e.old_end)
         else
-            e.wordAnchor(item, bytes) orelse continue;
+            wordAnchor(e, item, bytes) orelse continue;
         if (left and at == e.start) {
             // A typed suffix extends the identifier to the left of a type.
             const limit = if (e.row == e.new_row) e.new_end else bytes.len;
@@ -171,7 +160,9 @@ pub fn edited(self: *Hints, doc: *const Doc, previous: u64, e: Edit) void {
     }
     if (e.new_row != e.old_row) {
         for (self.items.items[kept..]) |*item| item.row = item.row - e.old_row + e.new_row;
-        self.repage(doc.index.lang == .python, e.new_row);
+        // The local Zig projection owns display items only. Only LSP
+        // caches have page storage and participate in page eviction.
+        if (self.pages.items.len != 0) self.repage(doc.index.lang == .python, e.new_row);
         changed = true;
     }
     if (changed) self.generation +%= 1;
@@ -235,15 +226,7 @@ pub fn active(self: *const Hints, revision: u64) []const Item {
     return if (self.revision == revision) self.items.items else &.{};
 }
 
-fn lowerBound(all: []const Item, row: usize) usize {
-    var lo: usize = 0;
-    var hi = all.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (all[mid].row < row) lo = mid + 1 else hi = mid;
-    }
-    return lo;
-}
+const lowerBound = Edit.lowerBound;
 
 pub fn line(self: *const Hints, revision: u64, row: usize) []const Item {
     const all = self.active(revision);

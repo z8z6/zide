@@ -17,7 +17,7 @@ fn panelItem(comptime it: Panels.Item, options: struct {
 }) Item {
     const def = it.definition();
     return .{
-        .name = options.name orelse @import("../../strings.zig").catalog.get(.zh, def.label),
+        .name = options.name orelse @import("../../strings.zig").source(def.label),
         .group = options.group,
         .icon = def.icon,
         .cmd = if (options.toggle) def.toggle.?.command else def.command,

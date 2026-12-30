@@ -60,7 +60,7 @@ pub fn start(self: *Job, app: *App) !void {
     const provider = config.resolved(lang);
     if (provider == .off) return app.tell(false, "此语言已关闭格式化", .{});
     if (provider == .external and config.executable.len == 0) return app.tell(false, "请先在语言配置中选择格式化程序", .{});
-    self.arena = .init(app.allocator);
+    self.arena = .init(@import("zide_ui").Memory.select(app.allocator, .background));
     errdefer self.deinit(ws.io);
     const a = self.arena.?.allocator();
     self.started = @import("win").api.GetTickCount64();

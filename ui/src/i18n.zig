@@ -8,20 +8,17 @@ const std = @import("std");
 /// 支持的语言枚举，目前只支持中文和英文
 pub const Language = enum(u8) { zh, en };
 
-/// 每个文本的不同语言表示，是一个数组
+/// 每个文本的不同语言表示，一维数组
 pub const Message = std.EnumArray(Language, []const u8);
 
 /// 默认语言
 pub const source_language: Language = .zh;
 
-
 pub const languages = std.enums.values(Language);
-
-
 
 /// Each application owns a separate TextId type. Field names in the default
 /// locale define the IDs. Other locales can declare them in any order.
-/// 翻译
+/// 存放各语言文本的结构，每个应用是独立的，传入语言目录进行初始化
 pub fn Catalog(comptime locales: anytype) type {
     @setEvalBranchQuota(8_000_000);
 
@@ -30,26 +27,37 @@ pub fn Catalog(comptime locales: anytype) type {
     if (!@hasField(@TypeOf(locales), source_tag)) @compileError("Missing UI language: " ++ source_tag);
 
     const Source = @TypeOf(@field(locales, source_tag));
+    // 文本种类的枚举类型
     const Id = std.meta.FieldEnum(Source);
     const ids = std.enums.values(Id);
     if (ids.len == 0) @compileError("Empty UI catalog");
+    // 检查key是否存在
     for (std.meta.fieldNames(@TypeOf(locales))) |key| {
         if (!@hasField(Language, key)) @compileError("Unknown UI language: " ++ key);
     }
+
     // Materialize the arrays here so even unused translations are checked.
+    // 二维数组
     var data = std.EnumArray(Id, Message).initUndefined();
-    for (languages) |lang| {
+    // 遍历所有语言
+    for (std.enums.values(Language)) |lang| {
         const tag = @tagName(lang);
+        // 检查语言文件是否存在
         if (!@hasField(@TypeOf(locales), tag)) @compileError("Missing UI language: " ++ tag);
         const fields = @field(locales, tag);
+
+        // 遍历所有文本
         for (ids) |id| {
             const name = @tagName(id);
             if (!@hasField(@TypeOf(fields), name)) @compileError("Missing translation: " ++ tag ++ "." ++ name);
+            // 实际的文本
             const value: []const u8 = @field(fields, name);
             if (value.len == 0 or !std.unicode.utf8ValidateSlice(value))
                 @compileError("Expected nonempty UTF-8 for " ++ tag ++ "." ++ name);
+            // 写入 data 表
             data.getPtr(id).set(lang, value);
         }
+        // 检查是否有多于基准语言的
         for (std.meta.fieldNames(@TypeOf(fields))) |name| {
             if (!@hasField(Source, name))
                 @compileError("Unknown translation: " ++ tag ++ "." ++ name);
@@ -57,9 +65,10 @@ pub fn Catalog(comptime locales: anytype) type {
     }
     const tables = data;
     return struct {
+        /// 每个文本都有唯一的 ID
         pub const TextId = Id;
 
-        pub fn get(lang: Language, id: TextId) []const u8 {
+        fn get(lang: Language, id: TextId) []const u8 {
             return tables.getPtrConst(id).get(lang);
         }
 

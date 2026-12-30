@@ -53,8 +53,33 @@ pub fn deinit(self: *Reflection, a: A) void {
     self.* = .{};
 }
 
+pub fn clear(self: *Reflection, a: A) void {
+    self.rows = .empty;
+    var storage = self.arena.promote(a);
+    if (!storage.reset(.{ .retain_with_limit = 64 * 1024 })) _ = storage.reset(.free_all);
+    self.arena = storage.state;
+}
+
 pub fn get(self: *const Reflection, row: usize) ?*const Sample {
     return self.rows.getPtr(row);
+}
+
+pub fn edited(self: *Reflection, a: A, rows: @import("edit.zig").Rows) void {
+    if (self.rows.count() == 0) return;
+    // Samples can refer to call sites elsewhere in the file. Drop them
+    // when rows move, otherwise retain only untouched expression ranges.
+    if (rows.before != rows.after) return self.clear(a);
+    var it = self.rows.iterator();
+    while (it.next()) |item| {
+        const sample = item.value_ptr;
+        if (sample.end <= rows.prefix_bytes) continue;
+        if (item.key_ptr.* < rows.oldEnd() or sample.start < rows.old_bytes - rows.suffix_bytes) {
+            _ = self.rows.remove(item.key_ptr.*);
+            continue;
+        }
+        sample.start = @intCast(rows.shiftByte(sample.start));
+        sample.end = @intCast(rows.shiftByte(sample.end));
+    }
 }
 
 fn eq(lhs: Str, rhs: Str) bool {
@@ -95,6 +120,9 @@ test "reflection distinguishes loop alternatives from a generic call example" {
     doc.zig_preview.enabled = true;
     try doc.reflow(70);
     const r = &doc.index.zig_notes.reflection;
+    try t.expect(doc.index.zig_notes.at(&doc, 3).?.kind == .value);
+    try t.expect(doc.index.zig_notes.at(&doc, 7).?.kind == .type_value);
+    try t.expect(doc.index.zig_notes.at(&doc, 8).?.kind == .value);
     try t.expectEqualStrings("\"small\"", r.get(5).?.summary);
     try t.expectEqualStrings("\"small\" | \"large\"", r.get(10).?.summary);
     try t.expectEqualStrings("≈ true", r.get(11).?.summary);
@@ -129,12 +157,12 @@ test "reflection fieldNames works on its own in declarations and loops" {
     try t.expectEqualStrings(".{\"label\", \"value\"}", doc.zig_preview.get(&doc, 5).?.value);
 }
 
-pub fn build(self: *Reflection, a: A, doc: *const Doc, tree: *const Ast, lines: []Line) !void {
+pub fn build(self: *Reflection, a: A, scratch: A, doc: *const Doc, tree: *const Ast, lines: []Line) !void {
     const text = doc.text();
-    for ([_]Str{ "@tagName", "@field", "@hasField", "std.meta.fieldNames" }) |needle| {
+    for ([_]Str{ "@tagName", "@field", "@hasField", "std.meta.fieldNames", "std.enums.values", "std.meta.FieldEnum" }) |needle| {
         if (std.mem.find(u8, text, needle) != null) break;
     } else return;
-    var temp = std.heap.ArenaAllocator.init(a);
+    var temp = std.heap.ArenaAllocator.init(scratch);
     defer temp.deinit();
     var storage = self.arena.promote(a);
     defer self.arena = storage.state;
@@ -374,13 +402,19 @@ const Context = struct {
         const t = self.tree;
         const tok = t.nodeMainToken(node);
         const word = t.tokenSlice(tok);
-        const names = value.data == .names and t.tokenTag(tok) == .l_paren;
-        if (!names and (t.tokenTag(tok) != .builtin or (!eq(word, "@tagName") and !eq(word, "@field") and !eq(word, "@hasField")))) return;
+        const meta_call = t.tokenTag(tok) == .l_paren and (value.data == .names or value.data == .tags or value.data == .enumeration);
+        if (!meta_call and (t.tokenTag(tok) != .builtin or (!eq(word, "@tagName") and !eq(word, "@field") and !eq(word, "@hasField")))) return;
         const start = t.tokenStart(t.firstToken(node));
         const row = self.doc.rowAt(start);
         const note = &self.lines[row];
         if (declaration) |name| {
             if (note.end == 0 or note.start != t.tokenStart(name)) return;
+            // An enum type or a slice of its values has a known kind even
+            // when we don't expand the entire list into an inline preview.
+            if (meta_call) {
+                note.kind = if (value.data == .enumeration) .type_value else .value;
+                note.phase = .compile;
+            }
         } else if (note.end != 0) return;
         const last = t.lastToken(node);
         const end = t.tokenStart(last) + @as(u32, @intCast(t.tokenSlice(last).len));

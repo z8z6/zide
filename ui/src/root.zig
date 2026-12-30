@@ -43,6 +43,7 @@ pub const ButtonStyle = Draw.ButtonStyle;
 pub const RenderStyle = Draw.RenderStyle;
 pub const icons = components.icons;
 pub const metrics = @import("metrics.zig");
+pub const Memory = @import("memory.zig");
 pub const Roller = components.Roller;
 pub const Projection = @import("projection.zig");
 pub const controls = components.controls;
@@ -67,6 +68,7 @@ test {
     _ = i18n;
     _ = layout;
     _ = metrics;
+    _ = Memory;
     _ = Projection;
     _ = Style;
     _ = Zss;

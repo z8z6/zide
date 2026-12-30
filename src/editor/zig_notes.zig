@@ -8,6 +8,7 @@ const Str = []const u8;
 const Notes = @This();
 const Reflection = @import("zig_reflection.zig");
 const A = std.mem.Allocator;
+const preview_words = @import("syntax.zig").words("@TypeOf @typeInfo @typeName @sizeOf @bitSizeOf @alignOf @offsetOf @bitOffsetOf @hasField @hasDecl @FieldType @Vector @Int comptime @tagName @field");
 fn eq(a: Str, b: Str) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -37,7 +38,37 @@ pub fn deinit(self: *Notes, a: A) void {
 
 pub fn clear(self: *Notes, a: A) void {
     self.lines.clearRetainingCapacity();
-    self.reflection.deinit(a);
+    self.reflection.clear(a);
+}
+
+pub fn edited(self: *Notes, a: A, rows: @import("edit.zig").Rows, doc: *const Doc) !void {
+    if (self.lines.items.len == 0) return;
+    if (self.lines.items.len != rows.before or doc.text().len > @import("syntax.zig").max_zig_analysis_bytes) return self.clear(a);
+    const head = self.lines.items[rows.first];
+    try rows.moveTail(a, &self.lines);
+    @memset(self.lines.items[rows.first..rows.newEnd()], .{});
+    // An edit in an initializer need not hide its declaration or phase.
+    if (head.end > 0 and head.end < rows.prefix_bytes) {
+        self.lines.items[rows.first] = head;
+    }
+    for (self.lines.items[0..@min(rows.first + 1, rows.newEnd())]) |*note| {
+        if (note.expr_end > rows.prefix_bytes) {
+            note.expr_start = 0;
+            note.expr_end = 0;
+        }
+    }
+    if (rows.old_bytes != rows.new_bytes) {
+        for (self.lines.items[rows.newEnd()..]) |*note| {
+            if (note.end == 0) continue;
+            note.start = @intCast(rows.shiftByte(note.start));
+            note.end = @intCast(rows.shiftByte(note.end));
+            if (note.expr_end != 0) {
+                note.expr_start = @intCast(rows.shiftByte(note.expr_start));
+                note.expr_end = @intCast(rows.shiftByte(note.expr_end));
+            }
+        }
+    }
+    self.reflection.edited(a, rows);
 }
 
 fn tokenIs(tree: *const Ast, node: Node, name: Str) bool {
@@ -165,8 +196,8 @@ const Region = struct {
     }
 };
 
-pub fn build(self: *Notes, a: A, doc: *const Doc, tree: *const Ast) !void {
-    try self.lines.resize(a, doc.lineCount());
+pub fn build(self: *Notes, persistent: A, a: A, doc: *const Doc, tree: *const Ast) !void {
+    try self.lines.resize(persistent, doc.lineCount());
     @memset(self.lines.items, .{});
     const globals = try a.alloc(bool, tree.nodes.len);
     defer a.free(globals);
@@ -236,44 +267,46 @@ pub fn build(self: *Notes, a: A, doc: *const Doc, tree: *const Ast) !void {
         if (tree.tokenTag(v.ast.mut_token) != .keyword_const) continue;
         if (variable(tree, v, true, &functions).kind == .type_value) try functions.put(a, tree.tokenSlice(v.ast.mut_token + 1), .type_value);
     }
-    for (1..tree.nodes.len) |i| {
+    for (tree.nodes.items(.tag)[1..], 1..) |tag, i| {
         const n: Node = @fromBackingInt(@intCast(i));
-        if (tree.fullVarDecl(n)) |v| {
-            const name = v.ast.mut_token + 1;
-            if (name >= tree.tokens.len or tree.tokenTag(name) != .identifier or eq(tree.tokenSlice(name), "_")) continue;
-            const start = tree.tokenStart(name);
-            const row = doc.rowAt(start);
-            const line = &self.lines.items[row];
-            if (line.generic or line.kind == .type_function or line.start != 0) continue;
-            var note = variable(tree, v, globals[i], &functions);
-            note.in_block = line.in_block;
-            if (line.in_block and !globals[i]) note.phase = .compile;
-            note.start = start;
-            note.end = start + @as(u32, @intCast(tree.tokenSlice(name).len));
-            if (tree.errors.len == 0 and tree.tokenTag(v.ast.mut_token) == .keyword_const) {
-                if (v.ast.init_node.unwrap()) |init_node| {
-                    const first = tree.firstToken(init_node);
-                    const word = tree.tokenSlice(first);
-                    for ([_]Str{ "@TypeOf", "@typeInfo", "@typeName", "@sizeOf", "@bitSizeOf", "@alignOf", "@offsetOf", "@bitOffsetOf", "@hasField", "@hasDecl", "@FieldType", "@Vector", "@Int", "comptime", "@tagName", "@field" }) |builtin| {
-                        if (!eq(word, builtin)) continue;
-                        // Both builtins also operate on runtime data. A hover of
-                        // such a variable supplies its type, not an initializer.
-                        if (note.phase != .compile and (eq(word, "@tagName") or eq(word, "@field"))) break;
-                        if (eq(word, "@tagName")) note.kind = .value;
-                        const last = tree.lastToken(init_node);
-                        note.expr_start = tree.tokenStart(first);
-                        note.expr_end = tree.tokenStart(last) + @as(u32, @intCast(tree.tokenSlice(last).len));
-                        break;
-                    }
+        switch (tag) {
+            .@"for", .for_simple, .@"while", .while_simple, .while_cont => {
+                const inline_tok = if (tree.fullFor(n)) |loop| loop.inline_token else tree.fullWhile(n).?.inline_token;
+                if (inline_tok) |tok| self.lines.items[doc.rowAt(tree.tokenStart(tok))].phase = .unroll;
+                continue;
+            },
+            .global_var_decl, .local_var_decl, .aligned_var_decl, .simple_var_decl => {},
+            else => continue,
+        }
+        const v = tree.fullVarDecl(n).?;
+        const name = v.ast.mut_token + 1;
+        if (name >= tree.tokens.len or tree.tokenTag(name) != .identifier or eq(tree.tokenSlice(name), "_")) continue;
+        const start = tree.tokenStart(name);
+        const row = doc.rowAt(start);
+        const line = &self.lines.items[row];
+        if (line.generic or line.kind == .type_function or line.start != 0) continue;
+        var note = variable(tree, v, globals[i], &functions);
+        note.in_block = line.in_block;
+        if (line.in_block and !globals[i]) note.phase = .compile;
+        note.start = start;
+        note.end = start + @as(u32, @intCast(tree.tokenSlice(name).len));
+        if (tree.errors.len == 0 and tree.tokenTag(v.ast.mut_token) == .keyword_const) {
+            if (v.ast.init_node.unwrap()) |init_node| {
+                const first = tree.firstToken(init_node);
+                const word = tree.tokenSlice(first);
+                if (preview_words.has(word) and (note.phase == .compile or (!eq(word, "@tagName") and !eq(word, "@field")))) {
+                    // Both builtins also operate on runtime data. A hover of
+                    // such a variable supplies its type, not an initializer.
+                    if (eq(word, "@tagName")) note.kind = .value;
+                    const last = tree.lastToken(init_node);
+                    note.expr_start = tree.tokenStart(first);
+                    note.expr_end = tree.tokenStart(last) + @as(u32, @intCast(tree.tokenSlice(last).len));
                 }
             }
-            line.* = note;
-        } else {
-            const inline_tok = if (tree.fullFor(n)) |loop| loop.inline_token else if (tree.fullWhile(n)) |loop| loop.inline_token else null;
-            if (inline_tok) |tok| self.lines.items[doc.rowAt(tree.tokenStart(tok))].phase = .unroll;
         }
+        line.* = note;
     }
-    if (tree.errors.len == 0) try self.reflection.build(a, doc, tree, self.lines.items);
+    if (tree.errors.len == 0) try self.reflection.build(persistent, a, doc, tree, self.lines.items);
 }
 
 pub fn at(self: *const Notes, doc: *const Doc, row: usize) ?Line {

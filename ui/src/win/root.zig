@@ -6,6 +6,7 @@ pub const Appearance = @import("appearance.zig");
 pub const AudioOutput = @import("audio.zig");
 pub const PlaybackSpectrum = @import("playback_spectrum.zig");
 pub const ProcessUsage = @import("process_usage.zig");
+pub const DirectoryWatch = @import("directory_watch.zig");
 pub const desktop = @import("desktop.zig");
 pub const KeyEvent = @import("events.zig").KeyEvent;
 pub const diagnostics = @import("diagnostics.zig");

@@ -58,7 +58,7 @@ pub const Backend = union(enum) {
                 const encoded = try doc.encode();
                 defer doc.allocator.free(encoded);
                 if (encoded.len > Doc.max_bytes) return error.FileTooLarge;
-                try r.submit(.{ .save = .{ .uid = doc.uid, .revision = doc.revision, .path = relative, .data = encoded, .original = if (same) doc.original else null } });
+                try r.submit(.{ .save = .{ .uid = doc.uid, .revision = doc.revision, .path = relative, .data = encoded, .original = if (same) doc.originalBytes() else null } });
                 return false;
             },
         }

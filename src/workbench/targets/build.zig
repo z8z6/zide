@@ -466,7 +466,7 @@ pub fn act(self: *Panel, app: *App, op: Op) anyerror!void {
             try Builds.dispatch(app, if (op == .test_all) .run else .build);
         },
         .copy => {
-            var tmp = std.heap.ArenaAllocator.init(app.allocator);
+            var tmp = app.scratchArena();
             defer tmp.deinit();
             try app.put_text(app.window, app.allocator, try self.preview(tmp.allocator(), layer));
         },

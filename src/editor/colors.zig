@@ -20,6 +20,7 @@ pub const Role = enum {
     field,
     special,
     zig_comptime,
+    zig_comptime_background,
     zig_error,
     zon_key,
     zss_selector,
@@ -69,6 +70,10 @@ pub const Role = enum {
     macro,
     namespace_name,
 
+    pub fn isBackground(self: Role) bool {
+        return self == .zig_comptime_background;
+    }
+
     pub fn base(self: Role) Role {
         return switch (self) {
             .zig_comptime, .zig_error, .cpp_template, .cpp_namespace, .java_modifier => .keyword,
@@ -90,6 +95,7 @@ pub const Role = enum {
         const pair: [2]u24 = switch (self.base()) {
             // Rider Dark / Light language defaults, mapped to Zide's roles.
             .keyword, .special => .{ 0x6c95eb, 0x0f54d6 },
+            .zig_comptime_background => .{ 0x45406b, 0xaba3e5 },
             .builtin, .type_name => .{ 0xc191ff, 0x6b2fba },
             .namespace_name => .{ 0x9cacce, 0x475c84 },
             .parameter => .{ 0xe1b684, 0x905320 },
@@ -112,7 +118,7 @@ pub const common = [_]Role{
 };
 pub fn specific(lang: ?Language) []const Role {
     return switch (lang orelse return &.{}) {
-        .zig => &.{ .zig_comptime, .zig_error },
+        .zig => &.{ .zig_comptime, .zig_comptime_background, .zig_error },
         .zon => &.{.zon_key},
         .zss => &.{ .zss_selector, .zss_property },
         .c => &.{.preprocessor},
@@ -142,7 +148,7 @@ pub fn specific(lang: ?Language) []const Role {
 }
 fn belongs(lang: ?Language, role: Role) bool {
     if (lang == .plain) return role == .normal;
-    return role.base() == role or std.mem.findScalar(Role, specific(lang), role) != null;
+    return std.mem.findScalar(Role, &common, role) != null or std.mem.findScalar(Role, specific(lang), role) != null;
 }
 fn oneOf(s: []const u8, comptime names: []const []const u8) bool {
     inline for (names) |name| if (std.mem.eql(u8, s, name)) return true;
@@ -220,13 +226,20 @@ pub fn classify(lang: Language, line: []const u8, t: syntax.Token) Role {
 
 const count = std.meta.tags(Role).len;
 pub const FontStyle = UI.Draw.FontStyle;
+pub const default_opacity = 26;
 pub const Rule = struct {
     color: ?u24 = null,
     bold: ?bool = null,
     italic: ?bool = null,
+    /// Percentage for background roles. Text uses the font controls instead.
+    opacity: ?u8 = null,
+
+    pub fn opacityPercent(self: Rule) u8 {
+        return self.opacity orelse default_opacity;
+    }
 
     pub fn empty(self: Rule) bool {
-        return self.color == null and self.bold == null and self.italic == null;
+        return self.color == null and self.bold == null and self.italic == null and self.opacity == null;
     }
 };
 const Overrides = [count]Rule;
@@ -247,7 +260,10 @@ pub fn setRule(self: *Scheme, theme: Theme, lang: ?Language, role: Role, value: 
     std.debug.assert(belongs(lang, role));
     const profile = &self.profiles[@backingInt(theme)];
     const group = if (lang) |l| &profile.languages[@backingInt(l)] else &profile.shared;
-    group[@backingInt(role)] = value;
+    group[@backingInt(role)] = if (role.isBackground())
+        .{ .color = value.color, .opacity = if (value.opacity) |v| @min(v, 100) else null }
+    else
+        .{ .color = value.color, .bold = value.bold, .italic = value.italic };
 }
 pub fn override(self: *const Scheme, theme: Theme, lang: ?Language, role: Role) ?u24 {
     return self.rule(theme, lang, role).color;
@@ -265,7 +281,7 @@ fn attribute(self: *const Scheme, theme: Theme, lang: ?Language, role: Role, com
 }
 fn inherited(self: *const Scheme, theme: Theme, lang: ?Language, role: Role, comptime field: []const u8) @FieldType(Rule, field) {
     const base = role.base();
-    if (lang == null) return null;
+    if (lang == null or role.isBackground()) return null;
     if (base != role) if (@field(self.rule(theme, lang, base), field)) |v| return v;
     return @field(self.rule(theme, null, base), field);
 }
@@ -300,7 +316,11 @@ pub fn palette(self: *const Scheme, theme: Theme, lang: Language) Palette {
     var result: Palette = undefined;
     for (std.meta.tags(Role)) |role| {
         result.rgb[@backingInt(role)] = UI.controls.rgb(self.resolve(theme, lang, role));
-        result.fonts[@backingInt(role)] = self.fontStyle(theme, lang, role);
+        if (role.isBackground()) {
+            const opacity = self.rule(theme, lang, role).opacityPercent();
+            result.rgb[@backingInt(role)][3] = @as(f32, @floatFromInt(opacity)) / 100;
+            result.fonts[@backingInt(role)] = .{};
+        } else result.fonts[@backingInt(role)] = self.fontStyle(theme, lang, role);
     }
     return result;
 }
@@ -317,13 +337,13 @@ fn writeGroup(writer: anytype, name: []const u8, values: *const Overrides) !void
         }
         var buf: [7]u8 = undefined;
         try writer.objectField(@tagName(role));
-        const object = v.bold != null or v.italic != null;
+        const object = v.bold != null or v.italic != null or v.opacity != null;
         if (object) try writer.beginObject();
         if (v.color) |hex| {
             if (object) try writer.objectField("color");
             try writer.write(std.fmt.bufPrint(&buf, "#{X:0>6}", .{hex}) catch unreachable);
         }
-        inline for (.{ "bold", "italic" }) |field| {
+        inline for (.{ "bold", "italic", "opacity" }) |field| {
             if (@field(v, field)) |on| {
                 try writer.objectField(field);
                 try writer.write(on);
@@ -364,6 +384,10 @@ pub fn jsonParse(a: std.mem.Allocator, source: anytype, options: std.json.ParseO
                 var item = Rule{};
                 if (value.object.get("color")) |hex| {
                     if (hex == .string) item.color = UI.ColorPicker.parseHex(hex.string);
+                }
+                if (value.object.get("opacity")) |opacity| {
+                    if (opacity == .integer and opacity.integer >= 0 and opacity.integer <= 100)
+                        item.opacity = @intCast(opacity.integer);
                 }
                 inline for (.{ "bold", "italic" }) |field| {
                     if (value.object.get(field)) |on| {
@@ -409,6 +433,29 @@ test "syntax colors inherit across role and language, but never across themes" {
     try t.expectEqual(0x876543, s.resolve(.dark, .zig, .zig_comptime));
     s.set(.dark, .zig, .keyword, null);
     try t.expectEqual(0x123456, s.resolve(.dark, .zig, .zig_comptime));
+}
+
+test "comptime background is a Zig-only color with independent opacity and theme defaults" {
+    const t = std.testing;
+    const role = Role.zig_comptime_background;
+    var s: Scheme = .{};
+    try t.expect(belongs(.zig, role) and !belongs(null, role) and !belongs(.cpp, role));
+    const dark = s.palette(.dark, .zig).color(role);
+    const light = s.palette(.light, .zig).color(role);
+    try t.expect(dark[2] > dark[0] and light[2] > light[0] and dark[3] > 0.20);
+    s.set(.dark, .zig, .zig_comptime, 0x333333);
+    try t.expectEqualDeep(dark, s.palette(.dark, .zig).color(role));
+    s.setRule(.dark, .zig, role, .{ .opacity = 42, .bold = true });
+    s.set(.dark, .zig, role, 0x224466);
+    const encoded = try std.json.Stringify.valueAlloc(t.allocator, s, .{});
+    defer t.allocator.free(encoded);
+    const read = try std.json.parseFromSlice(Scheme, t.allocator, encoded, .{});
+    defer read.deinit();
+    try t.expectEqualDeep(Rule{ .color = 0x224466, .opacity = 42 }, read.value.rule(.dark, .zig, role));
+    try t.expectEqualDeep(UI.controls.alpha(UI.controls.rgb(0x224466), 0.42), read.value.palette(.dark, .zig).color(role));
+    try t.expectEqualDeep(light, read.value.palette(.light, .zig).color(role));
+    s.setRule(.dark, .zig, role, .{});
+    try t.expectEqualDeep(dark, s.palette(.dark, .zig).color(role));
 }
 
 test "language color roles preserve token identity" {

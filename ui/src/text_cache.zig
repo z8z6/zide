@@ -2,6 +2,7 @@ const std = @import("std");
 const Vulkan = @import("vulkan");
 const vk = Vulkan.api;
 const FontSet = @import("font_set.zig");
+const Memory = @import("zide_ui").Memory;
 const Draw = @import("zide_ui").Draw;
 const Icons = @import("zide_ui").icons;
 const Rect = @import("zide_ui").layout.Rect;
@@ -11,6 +12,12 @@ const TextCache = @This();
 const side = 2048;
 const white_texel = @as(f32, 0.5) / side;
 const white_uv = [4]f32{ white_texel, white_texel, 0, 0 };
+// One white texel followed by a vertical coverage ramp for gradients.
+const coverage = blk: {
+    var values: [256]u8 = undefined;
+    for (&values, 0..) |*value, i| value.* = @intCast(255 - i);
+    break :blk values;
+};
 const ArtworkKey = struct { source: Draw.Artwork.Source, size: u32 };
 
 const Glyph = struct {
@@ -49,15 +56,21 @@ pub const attributes = [_]vk.VkVertexInputAttributeDescription{
 };
 
 allocator: std.mem.Allocator,
+frame_allocator: std.mem.Allocator,
+scratch_allocator: std.mem.Allocator,
 fonts: *FontSet,
 owns_faces: bool = true,
-pixels: []u8,
+updates: Vulkan.MaskTexture.Updates = .{},
 glyphs: std.HashMapUnmanaged(u64, Glyph, GlyphContext, std.hash_map.default_max_load_percentage) = .empty,
+// A single recent entry per ASCII character covers most editor text. Keep
+// values, not pointers into the hash map, since inserting a glyph can move it.
+ascii_keys: [128]u64 = @splat(0),
+ascii: [128]Glyph = undefined,
+raster_scratch: std.heap.ArenaAllocator.State = .{},
 artwork: std.AutoHashMapUnmanaged(ArtworkKey, Glyph) = .empty,
 cursor_x: u32 = 2,
 cursor_y: u32 = 1,
 shelf: u32 = 0,
-dirty: bool = true,
 scale: f32 = 0,
 extent: vk.VkExtent2D = .{},
 ndc_scale: [2]f32 = .{ 0, 0 },
@@ -67,40 +80,46 @@ offsets: std.ArrayList(u32) = .empty,
 stream: ?Vulkan.Buffer = null,
 
 pub fn init(process: std.process.Init) !TextCache {
-    const fonts = try FontSet.create(process);
-    errdefer fonts.destroy(process.gpa);
-    var self: TextCache = .{ .allocator = process.gpa, .pixels = try process.gpa.alloc(u8, side * side), .fonts = fonts };
-    self.reset();
-    return self;
+    var cache = process;
+    cache.gpa = Memory.select(process.gpa, .cache);
+    return .{
+        .allocator = cache.gpa,
+        .frame_allocator = Memory.select(process.gpa, .frame),
+        .scratch_allocator = Memory.select(process.gpa, .scratch),
+        .fonts = try FontSet.create(cache),
+    };
 }
 
 pub fn forWindow(primary: *const TextCache) !TextCache {
-    var self: TextCache = .{ .allocator = primary.allocator, .pixels = try primary.allocator.alloc(u8, side * side), .fonts = primary.fonts, .owns_faces = false };
-    self.reset();
-    return self;
+    return .{
+        .allocator = primary.allocator,
+        .frame_allocator = primary.frame_allocator,
+        .scratch_allocator = primary.scratch_allocator,
+        .fonts = primary.fonts,
+        .owns_faces = false,
+    };
 }
 pub fn deinit(self: *TextCache) void {
     if (self.stream) |stream| stream.deinit();
-    self.offsets.deinit(self.allocator);
-    self.quads.deinit(self.allocator);
+    self.offsets.deinit(self.frame_allocator);
+    self.quads.deinit(self.frame_allocator);
     if (self.atlas) |atlas| atlas.deinit();
     self.glyphs.deinit(self.allocator);
+    self.raster_scratch.promote(self.scratch_allocator).deinit();
     self.artwork.deinit(self.allocator);
-    self.allocator.free(self.pixels);
+    self.updates.deinit(self.allocator);
     if (self.owns_faces) self.fonts.destroy(self.allocator);
 }
 
-fn reset(self: *TextCache) void {
+fn reset(self: *TextCache) !void {
     self.glyphs.clearRetainingCapacity();
+    @memset(&self.ascii_keys, 0);
     self.artwork.clearRetainingCapacity();
-    @memset(self.pixels, 0);
-    // Column zero is a coverage ramp. Solid quads still sample its white
-    // first texel. The empty column next to it isolates filtered glyphs.
-    for (0..256) |row| self.pixels[row * side] = @intCast(255 - row);
+    self.updates.reset();
+    try self.updates.add(self.allocator, 0, 0, 1, coverage.len, &coverage);
     self.cursor_x = 2;
     self.cursor_y = 1;
     self.shelf = 0;
-    self.dirty = true;
 }
 
 fn pack(self: *TextCache, width: u32, height: u32, pixels: []const u8) !Glyph {
@@ -112,20 +131,25 @@ fn pack(self: *TextCache, width: u32, height: u32, pixels: []const u8) !Glyph {
     if (self.cursor_y + height >= side or width + 2 >= side) return error.AtlasFull;
     const x = self.cursor_x;
     const y = self.cursor_y;
-    for (0..height) |row| {
-        @memcpy(self.pixels[(y + row) * side + x ..][0..width], pixels[row * width ..][0..width]);
-    }
+    try self.updates.add(self.allocator, x, y, width, height, pixels);
     self.cursor_x += width + 1;
     self.shelf = @max(self.shelf, height);
-    self.dirty = true;
     return .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .w = @floatFromInt(width), .h = @floatFromInt(height) };
+}
+
+// pack copies the pixels into the atlas. None of the outlines, scanline
+// buffers or bitmaps need to survive a cache miss, including failed loads.
+fn finishRaster(self: *TextCache, scratch: *std.heap.ArenaAllocator) void {
+    if (!scratch.reset(.{ .retain_with_limit = 64 * 1024 })) _ = scratch.reset(.free_all);
+    self.raster_scratch = scratch.state;
 }
 
 fn icon(self: *TextCache, kind: Draw.Icon, size: u32) !Glyph {
     const key = (@as(u64, size) << 32) | 0x200000 | @as(u64, @backingInt(kind));
     if (self.glyphs.get(key)) |g| return g;
-    const pixels = try Icons.rasterize(self.allocator, kind, size);
-    defer self.allocator.free(pixels);
+    var scratch = self.raster_scratch.promote(self.scratch_allocator);
+    defer self.finishRaster(&scratch);
+    const pixels = try Icons.rasterize(scratch.allocator(), kind, size);
     const g = try self.pack(size, size, pixels);
     try self.glyphs.put(self.allocator, key, g);
     return g;
@@ -134,8 +158,9 @@ fn icon(self: *TextCache, kind: Draw.Icon, size: u32) !Glyph {
 fn colorIcon(self: *TextCache, source: Draw.Artwork.Source, size: u32) !Glyph {
     const key = ArtworkKey{ .source = source, .size = size };
     if (self.artwork.get(key)) |g| return g;
-    const pixels = try Icons.bitmap.render(self.allocator, source, size, true);
-    defer self.allocator.free(pixels);
+    var scratch = self.raster_scratch.promote(self.scratch_allocator);
+    defer self.finishRaster(&scratch);
+    const pixels = try Icons.bitmap.render(scratch.allocator(), source, size, true);
     var g = try self.pack(4 * (size + 1), size, pixels);
     g.w = @floatFromInt(size);
     try self.artwork.put(self.allocator, key, g);
@@ -153,7 +178,9 @@ fn glyphKey(index: u64, cp: u21, size: f32, style: Draw.FontStyle) u64 {
 pub fn glyphAdvance(ctx: *const anyopaque, face: Draw.Face, cp: u21, size: f32) f32 {
     const self: *const TextCache = @ptrCast(@alignCast(ctx));
     const index = self.fonts.index(face, cp);
-    if (self.glyphs.get(glyphKey(index, cp, size, .{}))) |g| return g.advance;
+    const key = glyphKey(index, cp, size, .{});
+    if (cp < self.ascii.len and key != 0 and self.ascii_keys[cp] == key) return self.ascii[cp].advance;
+    if (self.glyphs.get(key)) |g| return g.advance;
     const selected = self.fonts.get(index);
     return selected.glyphAdvance(cp, size) catch
         self.fonts.fallback().glyphAdvance(cp, size) catch
@@ -163,19 +190,32 @@ pub fn glyphAdvance(ctx: *const anyopaque, face: Draw.Face, cp: u21, size: f32) 
 fn lookup(self: *TextCache, face: Draw.Face, cp: u21, size: f32, style: Draw.FontStyle) !Glyph {
     const index = self.fonts.index(face, cp);
     const key = glyphKey(index, cp, size, style);
-    if (self.glyphs.get(key)) |g| return g;
+    if (cp < self.ascii.len and key != 0 and self.ascii_keys[cp] == key) return self.ascii[cp];
+    const g = self.glyphs.get(key) orelse try self.loadGlyph(key, index, cp, size, style) orelse {
+        if (cp == '?') return .{ .advance = size * 0.5 };
+        return self.lookup(face, '?', size, style);
+    };
+    if (cp < self.ascii.len) {
+        self.ascii_keys[cp] = key;
+        self.ascii[cp] = g;
+    }
+    return g;
+}
+
+fn loadGlyph(self: *TextCache, key: u64, index: u8, cp: u21, size: f32, style: Draw.FontStyle) !?Glyph {
+    var scratch = self.raster_scratch.promote(self.scratch_allocator);
+    defer self.finishRaster(&scratch);
+    const a = scratch.allocator();
     const selected = self.fonts.styled(index, style);
-    const raster = selected.font.rasterizeStyledGlyph(self.allocator, cp, size, selected.synthetic) catch |err| blk: {
+    const raster = selected.font.rasterizeStyledGlyph(a, cp, size, selected.synthetic) catch |err| blk: {
         if (err == error.OutOfMemory) return err;
-        break :blk self.fonts.fallback().rasterizeStyledGlyph(self.allocator, cp, size, style) catch |fallback| {
+        break :blk self.fonts.fallback().rasterizeStyledGlyph(a, cp, size, style) catch |fallback| {
             if (fallback == error.OutOfMemory) return fallback;
-            if (cp == '?') return .{ .advance = size * 0.5 };
-            return self.lookup(face, '?', size, style);
+            return null;
         };
     };
     var g: Glyph = .{};
     if (raster.bitmap) |bitmap| {
-        defer self.allocator.free(bitmap.pixels);
         g = try self.pack(bitmap.width, bitmap.height, bitmap.pixels);
         g.dx = bitmap.origin[0];
         g.dy = bitmap.origin[1];
@@ -196,7 +236,7 @@ fn push(self: *TextCache, b: Box, x: f32, y: f32, glyph: ?Glyph, color: Draw.Col
     const bottom = if (glyph) |g| @min(b.b, y + g.h) else b.b;
     if (l >= r or t >= bottom) return;
     const uv: [4]f32 = if (glyph) |g| .{ (g.x + l - x) / side, (g.y + t - y) / side, (r - l) / side, (bottom - t) / side } else white_uv;
-    try self.quads.append(self.allocator, self.quad(l, t, r, bottom, uv, color));
+    try self.quads.append(self.frame_allocator, self.quad(l, t, r, bottom, uv, color));
 }
 
 /// Reuse the atlas sampler and the regular text batch for vertical gradients.
@@ -207,7 +247,7 @@ fn fillSpan(self: *TextCache, b: Box, from: f32, to: f32, fade: f32, color: Draw
     if (bottom <= top) return;
     const delta = 255 * std.math.clamp(fade, 0, 1) / (to - from);
     const uv: [4]f32 = .{ @as(f32, 0.5) / side, (0.5 + (top - from) * delta) / side, 0, (bottom - top) * delta / side };
-    try self.quads.append(self.allocator, self.quad(b.x, top, b.r, bottom, uv, color));
+    try self.quads.append(self.frame_allocator, self.quad(b.x, top, b.r, bottom, uv, color));
 }
 
 fn quad(self: *const TextCache, l: f32, t: f32, r: f32, bottom: f32, uv: [4]f32, color: Draw.Color) Quad {
@@ -255,8 +295,28 @@ fn textRun(self: *TextCache, b: Box, bounds: Rect, text: Draw.Text) !void {
 }
 
 fn build(self: *TextCache, commands: []const Draw.Command, allow_overflow: bool) !void {
+    // Reserve from the actual first view, once per window. Cap the estimate
+    // for clipped text and unusually large plots. Later growth is demand driven.
+    if (self.quads.capacity == 0 and commands.len != 0) {
+        const limit = 16 * 1024;
+        var count: usize = 0;
+        for (commands) |*cmd| {
+            count +|= switch (cmd.paint) {
+                .text => |text| text.value.len,
+                .rect_batch => |batch| batch.items.len,
+                else => 1,
+            };
+            if (count >= limit) break;
+        }
+        // Text splitting and plots can add quads after the initial layout.
+        // Keep the command-to-quad index aligned with the draw list's reserve.
+        self.offsets.ensureTotalCapacityPrecise(self.frame_allocator, Draw.List.initialCapacity(commands.len) + 1) catch {};
+        self.quads.ensureTotalCapacityPrecise(self.frame_allocator, @min(count *| 2, limit)) catch {};
+        // A code window frequently uses four styles of the same ASCII set.
+        try self.glyphs.ensureTotalCapacity(self.allocator, @intCast(@min(count, self.ascii.len * 4)));
+    }
     self.quads.clearRetainingCapacity();
-    try self.offsets.resize(self.allocator, commands.len + 1);
+    try self.offsets.resize(self.frame_allocator, commands.len + 1);
     var face: FacePaint = .{};
     for (commands, 0..) |cmd, i| {
         self.offsets.items[i] = @intCast(self.quads.items.len);
@@ -274,7 +334,7 @@ fn build(self: *TextCache, commands: []const Draw.Command, allow_overflow: bool)
                     };
                     const b = scaled(region.intersect(cmd.clip), self.scale);
                     if (b.r > b.x and b.b > b.y)
-                        try self.quads.append(self.allocator, self.quad(b.x, b.y, b.r, b.b, face.axis, face.rotation));
+                        try self.quads.append(self.frame_allocator, self.quad(b.x, b.y, b.r, b.b, face.axis, face.rotation));
                 },
                 else => {},
             }
@@ -337,7 +397,7 @@ fn rectangles(self: *TextCache, origin: Rect, clip: Box, batch: Draw.RectBatch) 
         dst.* = linearColor(src);
         dst[3] *= opacity;
     }
-    try self.quads.ensureUnusedCapacity(self.allocator, batch.items.len);
+    try self.quads.ensureUnusedCapacity(self.frame_allocator, batch.items.len);
     for (batch.items) |*item| {
         if (item.color >= n) continue;
         const color = colors[item.color];
@@ -398,9 +458,11 @@ fn series(self: *TextCache, bounds: Rect, b: Box, plot: Draw.Plot) !void {
 }
 
 /// Called after acquire, once the previous frame has finished using the stream and atlas.
-pub fn prepare(self: *TextCache, gpu: *const Vulkan.Context, commands: []const Draw.Command, scale: f32, extent: vk.VkExtent2D) !void {
-    if (self.scale != scale) {
-        self.reset();
+pub fn prepare(self: *TextCache, gpu: *const Vulkan.Context, frame: vk.VkCommandBuffer, commands: []const Draw.Command, scale: f32, extent: vk.VkExtent2D) !void {
+    const cache = Memory.probe(self.allocator, .cache);
+    defer cache.end();
+    if (self.atlas == null or self.scale != scale) {
+        try self.reset();
         self.scale = scale;
     }
     self.extent = extent;
@@ -410,27 +472,25 @@ pub fn prepare(self: *TextCache, gpu: *const Vulkan.Context, commands: []const D
     };
     self.build(commands, false) catch |err| {
         if (err != error.AtlasFull) return err;
-        self.reset();
+        try self.reset();
         try self.build(commands, true);
     };
-    if (self.dirty) {
-        const fresh = try Vulkan.MaskTexture.init(gpu, side, side, self.pixels);
-        if (self.atlas) |old| old.deinit();
-        self.atlas = fresh;
-        self.dirty = false;
-    }
+    if (self.atlas == null) self.atlas = try Vulkan.MaskTexture.initUndefined(gpu, side, side);
     const bytes = std.mem.sliceAsBytes(self.quads.items);
-    if (bytes.len == 0) return;
-    if (self.stream == null or self.stream.?.size < bytes.len) {
+    const required = bytes.len + self.updates.pixels.items.len;
+    if (required == 0) return;
+    if (self.stream == null or self.stream.?.size < required) {
         const new = try Vulkan.Buffer.init(gpu, .{
-            .size = @max(65536, bytes.len * 2),
-            .usage = vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            .size = @max(65536, bytes.len * 2, required),
+            .usage = vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             .memory_properties = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            .persistent_map = true,
         });
         if (self.stream) |old| old.deinit();
         self.stream = new;
     }
     try self.stream.?.write(0, bytes);
+    try self.updates.record(self.allocator, self.atlas.?, frame, self.stream.?, bytes.len);
 }
 
 pub const FacePaint = @import("shaders/parameters.zig").Face;

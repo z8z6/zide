@@ -133,7 +133,7 @@ test "tool selection resolves bare names without redirecting explicit executable
 /// build. Never infer a C or C++ toolchain from the presence of Zig.
 pub fn configureDrivers(io: std.Io, env: *Env, cmd: m.Command) !void {
     const msvc = @import("msvc.zig");
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer arena.deinit();
     const a = arena.allocator();
     if (cmd.msvc_compiler.len > 0) {

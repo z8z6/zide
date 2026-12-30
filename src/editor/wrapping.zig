@@ -6,6 +6,7 @@ const columns = @import("zide_ui").columns;
 const Doc = @import("document.zig");
 const Hint = @import("inlay_hints.zig").Item;
 const Layout = @This();
+const Edit = @import("edit.zig");
 
 const Break = struct {
     row: u32,
@@ -85,6 +86,7 @@ pub const Hit = struct {
 
 width: usize = 0,
 revision: ?u64 = null,
+changes: ?Edit.Rows = null,
 generation: u64 = 0,
 hint_generation: u64 = 0,
 unwrapped_extent: ?struct { cell: f32, width: f32 } = null,
@@ -108,21 +110,40 @@ pub fn count(self: *const Layout, doc: *const Doc) usize {
     return doc.index.folds.visual(doc.lineCount()) + self.active(doc).len;
 }
 
+pub fn edited(self: *Layout, doc: *const Doc, change: Edit.Rows) void {
+    if (doc.index.folds.spans.items.len != 0) {
+        self.changes = null;
+    } else if (self.changes) |previous| {
+        self.changes = previous.merge(change);
+    } else if (self.valid(doc)) {
+        self.changes = change;
+    }
+    self.revision = null;
+}
+
 pub fn update(self: *Layout, doc: *const Doc, width: usize) !void {
     if (self.width == width and self.valid(doc)) return;
+    const changes = self.changes;
+    self.changes = null;
+    const folded = doc.index.folds.spans.items.len != 0;
+    // A collapsed range or a new set of hints can affect rows outside the
+    // edit. Only reuse breaks while that part of the projection is stable.
+    const partial = changes != null and !folded and width == self.width and
+        self.hint_generation == doc.visualHints().generation;
     self.revision = null;
-    // These projections depend on identical source, folding and inlay state.
-    self.minimap.invalidate();
+    errdefer self.minimap.invalidate();
     self.unwrapped_extent = null;
     self.width = width;
     self.generation = doc.index.folds.generation;
     self.hint_generation = doc.visualHints().generation;
-    self.breaks.clearRetainingCapacity();
-    const folded = doc.index.folds.spans.items.len != 0;
+    if (!partial) self.breaks.clearRetainingCapacity();
+    const first_row = if (partial) changes.?.first else 0;
+    const end_row = if (partial) changes.?.newEnd() else doc.lineCount();
+    const old_len = self.breaks.items.len;
     const hints = doc.visualHints().active(doc.revision);
     if (width > 0 and (doc.index.max_columns > width or folded or hints.len > 0)) {
-        var next: usize = 0;
-        for (doc.index.mini.items, 0..) |m, row| {
+        var next = Edit.lowerBound(hints, first_row);
+        for (doc.index.mini.items[first_row..end_row], first_row..) |m, row| {
             var size = @as(usize, m.indent) + m.width;
             const first = next;
             while (next < hints.len and hints[next].row == row) : (next += 1) size += hints[next].width(width);
@@ -136,7 +157,23 @@ pub fn update(self: *Layout, doc: *const Doc, width: usize) !void {
             if (size > limit) try self.wrapLine(doc, row, m.indent, limit, hints[first..next]);
         }
     }
+    if (partial) {
+        const rows = changes.?;
+        const rest = rows.splice(Break, &self.breaks, old_len);
+        const start = Edit.lowerBound(self.breaks.items, rows.first);
+        const end = self.breaks.items.len - rest.len;
+        for (self.breaks.items[start..end], start..) |*br, i| br.visual = @intCast(br.row + i + 1);
+        if (old_len != self.breaks.items.len or rows.before != rows.after) {
+            for (rest, end..) |*br, i| {
+                br.row = @intCast(rows.shiftRow(br.row));
+                br.visual = @intCast(br.row + i + 1);
+            }
+        }
+    }
     self.revision = doc.revision;
+    if (partial and changes.?.before == changes.?.after and old_len == self.breaks.items.len) {
+        self.minimap.edited(doc, changes.?);
+    } else self.minimap.invalidate();
 }
 
 const Cut = struct {

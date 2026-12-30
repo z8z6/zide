@@ -26,7 +26,7 @@ const Index = struct {
     partial: bool = false,
 
     pub fn run(self: *Index, ctx: background.Context) !void {
-        var scratch = Arena.init(std.heap.page_allocator);
+        var scratch = Arena.init(@import("zide_ui").Memory.temporary());
         defer scratch.deinit();
         for (self.files, 0..) |file, i| {
             if (ctx.canceled()) return;

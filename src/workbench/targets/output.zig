@@ -22,7 +22,7 @@ vertical: Scroll = .{},
 horizontal: Scroll = .{ .horizontal = true },
 
 pub fn init(a: std.mem.Allocator, io: std.Io) Output {
-    const idle = Job{ .allocator = a, .io = io };
+    const idle = Job{ .allocator = @import("zide_ui").Memory.select(a, .background), .io = io };
     return .{ .build = idle, .tests = idle, .run = idle };
 }
 pub fn deinit(self: *Output) void {

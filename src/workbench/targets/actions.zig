@@ -65,7 +65,7 @@ pub fn configure(app: *App) !void {
 fn configureContext(app: *App, ctx: m.Context) !void {
     const layer = app.layer;
     const book = layer.builds.book() orelse return error.NoBuildEntry;
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const command = try Commands.prepare(scratch.allocator(), app.process.io, app.process.environ_map, book, ctx, .configure, null);
     try submit(app, .build, .{ .command = command, .context = ctx });
@@ -80,7 +80,7 @@ fn submit(app: *App, tab: Job.Tab, invocation: Launch.Invocation) !void {
     };
     show(layer, tab);
     if (tab == .tests) {
-        if (invocation.context) |ctx| try job.report.begin(layer.allocator, ctx, invocation.item);
+        if (invocation.context) |ctx| try job.report.begin(job.allocator, ctx, invocation.item);
     }
     app.desk.invalidate();
 }
@@ -315,7 +315,7 @@ fn perform(app: *App, task: m.Task, progress: Progress) !void {
     const target = try Target.resolve(book, native);
     const tab: Job.Tab = if (task == .build) .build else if (pin.mode == .tests) .tests else .run;
     if (task != .debug and layer.output.get(tab).future != null) return error.BuildInProgress;
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const a = arena.allocator();
     const io = app.process.io;

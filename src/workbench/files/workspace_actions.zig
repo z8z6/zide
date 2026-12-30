@@ -58,7 +58,7 @@ pub fn pick(app: *App, append: bool) !void {
         if (append) return error.RemoteLayerOnly;
         return @import("../remote/actions.zig").pickRoot(app, r.connection);
     }
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const dirs = (try Dialogs.folders(app, scratch.allocator(), append)) orelse return;
     if (append) return add(app, dirs);

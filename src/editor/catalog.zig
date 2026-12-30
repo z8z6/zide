@@ -43,9 +43,10 @@ pub fn deinit(self: *Catalog, a: Allocator) void {
     self.* = .{};
 }
 pub fn load(self: *Catalog, a: Allocator, io: std.Io, path: []const u8) !void {
-    const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(512 * 1024));
-    defer a.free(raw);
-    var doc = try Doc.init(a, path, raw);
+    const scratch = @import("zide_ui").Memory.select(a, .scratch);
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(512 * 1024));
+    defer scratch.free(raw);
+    var doc = try Doc.init(scratch, path, raw);
     defer doc.deinit();
     try self.index(a, &doc);
 }
@@ -55,7 +56,7 @@ pub fn index(self: *Catalog, a: Allocator, doc: *Doc) !void {
     const cache = arena.allocator();
     const preview = try cache.create(Preview);
     preview.* = Preview.collect(doc);
-    var outlines: syntax.Index = .{ .allocator = a };
+    var outlines: syntax.Index = .{ .allocator = @import("zide_ui").Memory.select(a, .scratch) };
     defer outlines.deinit();
     if (doc.text().len <= 512 * 1024 and syntax.Language.detect(doc.path) != .plain) try outlines.outline(doc);
     const items = outlines.symbols.items[0..@min(1024, outlines.symbols.items.len)];

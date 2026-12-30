@@ -6,6 +6,7 @@ const Doc = @import("document.zig");
 const Catalog = @import("catalog.zig");
 const Folders = @import("folders.zig");
 const Allocator = std.mem.Allocator;
+const Memory = @import("zide_ui").Memory;
 const Index = @This();
 const remote_limits = @import("../remote/files.zig");
 const max_depth = 96;
@@ -104,6 +105,8 @@ pub fn indexDocument(self: *Index, a: Allocator, doc: *Doc) !void {
     if (!doc.isText()) return;
     self.source_version +%= 1;
     const id = self.find(doc.path) orelse return;
+    const sample = Memory.probe(a, .workspace);
+    defer sample.end();
     try self.list.items[id].catalog.index(a, doc);
 }
 
@@ -114,6 +117,8 @@ pub fn indexNext(self: *Index, a: Allocator, io: std.Io) !bool {
             self.next_catalog += 1;
             continue;
         }
+        const sample = Memory.probe(a, .workspace);
+        defer sample.end();
         entry.catalog.load(a, io, entry.path) catch |err| if (err == error.OutOfMemory) return err;
         self.next_catalog += 1;
         return true;
@@ -139,7 +144,8 @@ pub fn scanRoots(self: *Index, a: Allocator, io: std.Io, folders: *const Folders
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const pooled = stop != null;
-    var scan: Scanner = .{ .a = a, .paths = if (pooled) arena.allocator() else a, .io = io, .folders = folders, .previous = self, .next = &next, .budget = budget, .stop = stop };
+    var scan: Scanner = .{ .a = a, .scratch = Memory.select(a, .scratch), .paths = if (pooled) arena.allocator() else a, .io = io, .folders = folders, .previous = self, .next = &next, .budget = budget, .stop = stop };
+    defer for (&scan.levels) |*level| level.deinit(scan.scratch);
     // On failure the temporary arena owns even partially appended paths.
     if (pooled) next.pool = .{};
     for (folders.paths, 0..) |path, i| try scan.root(path, i);
@@ -166,6 +172,10 @@ fn visibleFile(name: []const u8) bool {
 
 const Scanner = struct {
     a: Allocator,
+    scratch: Allocator,
+    // A child scan must not invalidate its parent's sorted entries. Siblings
+    // share their level's buffer; exceptionally wide directories drop it.
+    levels: [max_depth + 1]std.ArrayList(Entry) = @splat(.empty),
     paths: Allocator,
     io: std.Io,
     folders: *const Folders,
@@ -221,13 +231,20 @@ const Scanner = struct {
             self.next.more = true;
             return;
         }
-        var children: std.ArrayList(Entry) = .empty;
+        const children = &self.levels[depth];
         var transferred: usize = 0;
         defer {
             for (children.items[transferred..]) |child| self.paths.free(child.path);
-            children.deinit(self.a);
+            if (children.capacity * @sizeOf(Entry) > 256 * 1024)
+                children.clearAndFree(self.scratch)
+            else
+                children.clearRetainingCapacity();
         }
-        try self.readChildren(path, parent, depth, &children);
+        {
+            const sample = Memory.probe(self.scratch, .scratch);
+            defer sample.end();
+            try self.readChildren(path, parent, depth, children);
+        }
         std.mem.sort(Entry, children.items, {}, Entry.before);
         for (children.items) |child| {
             if (self.next.list.items.len >= self.limit) {
@@ -264,8 +281,8 @@ const Scanner = struct {
             const full = try std.fs.path.join(self.paths, &.{ path, name });
             errdefer self.paths.free(full);
             if (folder and std.mem.eql(u8, name, "lsp") and std.mem.eql(u8, std.fs.path.basename(path), "tools")) {
-                const marker = try std.fs.path.join(self.a, &.{ full, ".zide-tools" });
-                defer self.a.free(marker);
+                const marker = try std.fs.path.join(self.scratch, &.{ full, ".zide-tools" });
+                defer self.scratch.free(marker);
                 if (std.Io.Dir.cwd().access(self.io, marker, .{})) {
                     self.paths.free(full);
                     continue;
@@ -276,7 +293,7 @@ const Scanner = struct {
                 self.paths.free(full);
                 continue;
             }
-            try children.append(self.a, .{
+            try children.append(self.scratch, .{
                 .path = full,
                 .folder = folder,
                 .root_id = self.root_id,

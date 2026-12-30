@@ -52,7 +52,7 @@ fn save(app: *App, language: ?Lang, cfg: ?Config) !void {
 }
 
 fn pick(app: *App, language: ?Lang, field: Field, cfg: Config) !void {
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const a = arena.allocator();
     const ws = &app.layer.ws;

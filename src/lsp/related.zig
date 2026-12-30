@@ -71,7 +71,7 @@ const Job = struct {
     }
 
     pub fn run(self: *Job, ctx: background.Context) !void {
-        var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
         defer scratch.deinit();
         for (self.files) |file| {
             if (ctx.canceled() or self.hits.items.len == 512) break;

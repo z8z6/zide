@@ -20,6 +20,9 @@ timestamp_bits: u32 = 0,
 timestamp_period_ns: f32 = 0,
 device_name: [vk.VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]u8 = @splat(0),
 owns_device: bool = true,
+/// Optional host accounting. Child window contexts inherit both handles.
+host_allocator: std.mem.Allocator = support.allocator,
+memory_tracker: ?@import("memory.zig").Tracker = null,
 
 pub fn init(application_name: [*:0]const u8, hinstance: win.HINSTANCE, hwnd: win.HWND) !Context {
     var self: Context = .{};

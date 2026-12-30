@@ -1,6 +1,7 @@
 const translate = @import("../../strings.zig").tr;
 const std = @import("std");
 const ui = @import("../interface.zig");
+const Icons = @import("../icons.zig");
 const Doc = @import("../../editor/document.zig");
 const Inlay = @import("../../lsp/inlay.zig");
 const Options = @import("../../editor/options.zig");
@@ -164,7 +165,7 @@ fn unwrappedExtent(self: *const View, doc: *Doc) f32 {
 }
 
 pub fn prepare(self: *View, doc: *Doc, b: Rect, dt: f32, ui_zoom: f32, options: Options) !void {
-    try doc.index.update(doc);
+    try doc.index.prepare(doc);
     self.zig_notes = options.zig_notes and doc.index.lang == .zig;
     doc.zig_preview.enabled = self.zig_notes;
     const idx = &doc.index;
@@ -540,7 +541,7 @@ fn paintZigNote(self: *const View, c: Canvas, edge: f32, y: f32, note: ZigNotes.
     const width = @ceil(c.font(.ui, size).width(label)) + 2;
     const x = edge + self.cell * 1.7;
     if (x + width > ui.right(c.clip) - 5) return edge;
-    try c.label(rect(x, y, width, self.line_height), label, size, c.tone(0xc9a36d, 0x915e20));
+    try c.label(rect(x, y, width, self.line_height), label, size, c.colors().lilac);
     return x + width;
 }
 
@@ -583,7 +584,10 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
     const code = self.content();
     const body = c.clipped(rect(code.x - 2, b.y, code.width + 2, b.height));
     const lane = self.foldColumn();
-    const show_folds = c.interactive and c.list_hover and lane.contains(c.controls.pointer);
+    // The pointer can extend into the passive margin. The visual column
+    // still ends before the Git marks, even on very narrow views.
+    const fold_hit = rect(lane.x, lane.y, @max(24, lane.width), lane.height);
+    const show_folds = c.interactive and c.list_hover and fold_hit.contains(c.controls.pointer);
     const origin = code.x - doc.scroll_x;
     const cursor = doc.location();
     const count = doc.visibleLines();
@@ -594,10 +598,8 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
     const preedit = if (input) |p| Preedit.init(doc, p, origin, self.cell, code.x, ui.right(code)) else null;
     const caret_y = y0 + (if (preedit) |p| f(p.visual) else self.caret.point.y) * self.line_height;
     const emphasis = if (self.reduced) @as(f32, 0) else @exp2(-@max(0, c.time - self.last_move) * 7);
-    if (!doc.caret.selected()) {
-        const row_bounds = rect(b.x, caret_y, b.width - self.map_width, self.line_height);
-        try c.material(row_bounds, alpha(c.tone(0x656565, 0x777777), if (self.focused) 0.082 + 0.039 * emphasis else 0.033), 0, .scrim, 1);
-    }
+    const caret_row = rect(b.x, caret_y, b.width - self.map_width, self.line_height);
+    const block_color = palette.color(.zig_comptime_background);
     const file_session = if (doc.untitled or debug == null) null else debug.?.session;
     const stopped_line = if (file_session) |session| blk: {
         if (session.state != .paused) break :blk 0;
@@ -612,13 +614,17 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
         if (y >= ui.bottom(b) or y + self.line_height <= b.y) continue;
         const active = cursor.row == row;
         const execution = stopped_line == row + 1;
-        const note = if (self.zig_notes) idx.zig_notes.at(doc, row) else null;
-        if (note) |info| if (info.in_block) {
-            // Stay in the text viewport, even when scrolling horizontally.
-            // Flat fills share the glyph batch with the rest of the line.
-            const wash = alpha(c.tone(0x503e24, 0xe1a54d), 0.085);
-            try c.fill(rect(code.x, y, code.width, self.line_height), wash, 0);
+        // The index records zero content width for both empty and indented blank lines.
+        const mini = idx.mini.items[row];
+        const note = if (self.zig_notes and mini.width != 0) idx.zig_notes.at(doc, row) else null;
+        if (note) |info| if (info.in_block and block_color[3] > 0) {
+            try c.fill(rect(code.x, y, code.width, self.line_height), block_color, 0);
         };
+        // The animated current line may straddle two rows. Keep it above even an opaque block.
+        if (!doc.caret.selected() and y < ui.bottom(caret_row) and y + self.line_height > caret_y) {
+            const strip = c.clipped(rect(b.x, y, caret_row.width, self.line_height));
+            try strip.material(caret_row, alpha(c.tone(0x656565, 0x777777), if (self.focused) 0.082 + 0.039 * emphasis else 0.033), 0, .scrim, 1);
+        }
         if (execution) try c.fill(rect(b.x + 1, y, b.width - self.map_width - 2, self.line_height), alpha(colors.gold, 0.15), 3);
         const fold = idx.folds.at(row);
         const hint: ?FoldHint = if ((part.start == 0 or !part.continues) and fold != null and fold.?.closed) try foldHint(c, doc, idx, row, fold.?.last) else null;
@@ -667,12 +673,13 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
                 .color = if (active) colors.ink else c.tone(0x858585, 0x647186),
             });
             if (fold) |r| {
-                const arrow = rect(lane.x, y, lane.width - 1, self.line_height);
+                const target = rect(fold_hit.x, y, fold_hit.width, self.line_height);
                 // Keep the hit map live even before the first hover frame.
-                _ = try c.hit(arrow, .{ .fold = row }, if (hint) |h| h.tip else translate(.fold_block));
+                _ = try c.hit(target, .{ .fold = row }, if (hint) |h| h.tip else translate(.fold_block));
                 if (show_folds) {
+                    const arrow = rect(lane.x, y, lane.width - 1, self.line_height);
                     const normal = if (hint) |h| h.mark orelse colors.sub else colors.muted;
-                    const tint = if (arrow.contains(c.controls.pointer)) colors.ink else normal;
+                    const tint = if (target.contains(c.controls.pointer)) colors.ink else normal;
                     try c.icon(arrow, if (r.closed) .right else .down, std.math.clamp(self.glyph_size, 16, 19), tint);
                 }
             }
@@ -681,7 +688,7 @@ pub fn paint(self: *View, canvas: Canvas, doc: *Doc, idx: *const syntax.Index, s
         const start = doc.startOf(row);
         const bytes = doc.line(row);
         const extent = start + part.end;
-        const indent = if (part.start == 0) idx.mini.items[row].indent else @min(part.indent, idx.mini.items[row].indent);
+        const indent = if (part.start == 0) mini.indent else @min(part.indent, mini.indent);
         var guide: usize = 0;
         while (guide < indent and guide < 256) : (guide += doc.tabs.size) {
             const x = origin + f(guide) * self.cell;
@@ -811,15 +818,18 @@ fn paintCode(self: *const View, body: Canvas, doc: *const Doc, palette: *const S
             const result = doc.zig_preview.get(doc, part.row);
             const is_type = if (result) |res| res.is_type else note.kind == .type_value or note.kind == .type_function;
             const known = is_type or note.kind == .value or result != null;
-            const color = if (is_type) body.tone(0xbda4ef, 0x714197) else body.tone(0x84cabb, 0x21695e);
-            const gold = body.tone(0xe3ae60, 0x995910);
+            const glyph = Icons.symbol(body.list.theme, if (is_type) .type_name else .constant);
+            const color = if (known) glyph.color else body.colors().lilac;
             const tip = if (is_type) (if (note.kind == .type_function) translate(.zig_factory) else translate(.zig_type)) else if (known) try body.format("{s} · {s}", .{ translate(.zig_ct), translate(.zig_value) }) else translate(.zig_ct);
             const heat = try body.hit(badge, .{ .zig_detail = .{ .uid = doc.uid, .row = part.row } }, tip);
             try body.fill(badge, alpha(color, 0.09 + heat * 0.13), 3);
             const pad_x = @min(badge.width, self.cell * 2.4);
             const icon = rect(badge.x, y, pad_x, self.line_height);
-            if (known) try body.icon(icon, if (is_type) .cube else .variable, @min(h - 1, pad_x - 2), color);
-            if (!is_type) try body.fill(rect(if (known) ui.right(icon) - 4 else icon.x + pad_x * 0.5 - 1.5, if (known) badge.y + 2 else ui.cy(icon) - 1.5, 3, 3), gold, 1.5);
+            if (known) {
+                try body.icon(icon, glyph.kind, @min(h - 1, pad_x - 2), glyph.color);
+            } else {
+                try body.fill(ui.mid(icon, 3, 3), color, 1.5);
+            }
             if (inlay.len != 0 and badge.width > pad_x) {
                 try body.clipped(badge).text(rect(badge.x + pad_x, badge.y, badge.width - pad_x, h), .{ .value = try body.scratch.dupe(u8, inlay.text()), .face = .editor, .size = self.glyph_size * 0.78, .color = color });
             }

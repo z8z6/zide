@@ -86,7 +86,7 @@ fn normalize(a: std.mem.Allocator, io: std.Io, field: Field, selected: []const u
 
 pub fn edit(app: *App, change: Settings.Change) !void {
     if (change.remove) return commit(app, change, null);
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const list = Settings.get(&app.language_settings.values, change.field);
     const prior = if (change.index) |i| if (i < list.len) list[i] else null else Settings.first(list);

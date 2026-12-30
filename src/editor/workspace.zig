@@ -1,5 +1,6 @@
 const std = @import("std");
 const Doc = @import("document.zig");
+const Memory = @import("zide_ui").Memory;
 const Language = @import("../languages/registry.zig").Language;
 pub const max_documents = 128;
 const FileIndex = @import("file_index.zig");
@@ -18,6 +19,7 @@ io: std.Io,
 folders: Folders = .{},
 files: FileIndex = .{},
 scan: ?*FileScan = null,
+analysis: @import("analysis.zig") = .{},
 tree_version: u64 = 0,
 matching: @import("../matching.zig") = .{},
 /// Optional startup cache for a single externally managed source tree.
@@ -125,6 +127,7 @@ fn initWithCache(a: Allocator, io: std.Io, folders: Folders, initial: ?[]const u
 }
 
 pub fn deinit(self: *Workspace) void {
+    self.analysis.deinit(self.io);
     if (self.scan) |scan| scan.destroy();
     self.backend.deinit();
     for (self.tabs.items) |*tab| tab.deinit();
@@ -136,10 +139,22 @@ pub fn deinit(self: *Workspace) void {
 pub fn doc(self: *Workspace) *Doc {
     return &self.tabs.items[self.active];
 }
+/// Documents own their text, snapshots, decoded images, history and indexes.
+/// Only the tab list and the project-wide index belong to the workspace.
+pub fn documentAllocator(self: *const Workspace) Allocator {
+    return Memory.select(self.allocator, .document);
+}
 pub fn update(self: *Workspace) !void {
     try self.doc().index.update(self.doc());
 }
+pub fn prepare(self: *Workspace) !void {
+    try self.doc().index.prepare(self.doc());
+}
+pub fn pollAnalysis(self: *Workspace, now: u64) !bool {
+    return self.analysis.poll(self.io, self.tabs.items, self.active, now);
+}
 pub fn activate(self: *Workspace, index: usize) void {
+    if (self.active != index and self.active < self.tabs.items.len) self.doc().index.releaseScratch();
     self.active = index;
 }
 pub fn findTab(self: *const Workspace, path: []const u8) ?usize {
@@ -166,7 +181,7 @@ pub fn openAt(self: *Workspace, path: []const u8, location: Remote.Location) !bo
         return true;
     }
     if (self.tabs.items.len >= max_documents) return error.TooManyTabs;
-    const tab = try self.backend.read(self.allocator, self.io, path, location, if (self.tabs.items.len > 0) self.doc() else null) orelse return false;
+    const tab = try self.backend.read(self.documentAllocator(), self.io, path, location, if (self.tabs.items.len > 0) self.doc() else null) orelse return false;
     try self.adopt(tab);
     return true;
 }
@@ -179,7 +194,7 @@ pub fn adopt(self: *Workspace, doc_value: Doc) !void {
     try Bookmarks.attach(self, &tab);
     const saving = if (self.remote()) |r| self.tabs.items.len != 0 and r.saving(self.doc().uid) else false;
     if (!saving and self.tabs.items.len == 1 and self.doc().untitled and !self.doc().pinned and
-        self.doc().bookmarks.items.len == 0 and !self.doc().dirty() and self.doc().history.items.len == 0)
+        self.doc().bookmarks.items.len == 0 and !self.doc().dirty() and self.doc().history.len == 0)
     {
         self.doc().deinit();
         self.tabs.clearRetainingCapacity();
@@ -204,7 +219,7 @@ fn appendTab(self: *Workspace, value: Doc) void {
 /// scratch document the start page never consumes an untitled filename.
 fn startPage(self: *Workspace) !void {
     try self.tabs.ensureUnusedCapacity(self.allocator, 1);
-    var page = try Doc.init(self.allocator, "", "");
+    var page = try Doc.init(self.documentAllocator(), "", "");
     page.untitled = true;
     page.start_page = true;
     self.appendTab(page);
@@ -216,7 +231,7 @@ pub fn newDraft(self: *Workspace, comptime language: Language) !void {
     const suffix = comptime language.draftSuffix();
     const title = try std.fmt.bufPrint(&buf, "untitled-{d}" ++ suffix, .{self.counter + 1});
     try self.tabs.ensureUnusedCapacity(self.allocator, 1);
-    var tab = try Doc.init(self.allocator, title, "");
+    var tab = try Doc.init(self.documentAllocator(), title, "");
     tab.untitled = true;
     self.appendTab(tab);
     self.counter += 1;
@@ -355,6 +370,51 @@ test "Markdown and Zig drafts share numbering but select their own syntax" {
     try ws.newDraft(.zig);
     try t.expectEqualStrings("untitled-2.zig", ws.doc().name());
     try t.expectEqualStrings("# Draft", ws.tabs.items[0].text());
+}
+
+test "switching tabs releases parser scratch without dropping the index" {
+    const t = std.testing;
+    var ws: Workspace = .{ .allocator = t.allocator, .io = t.io };
+    defer ws.deinit();
+    try ws.newDraft(.zig);
+    try ws.doc().insert("const hello = @import(\"std\");\npub fn main() void {\n}\n");
+    try ws.update();
+    const index = &ws.doc().index;
+    try t.expect(index.scratch.promote(t.allocator).queryCapacity() != 0);
+    try ws.newDraft(.zig);
+    const previous = &ws.tabs.items[0];
+    try t.expectEqual(0, previous.index.scratch.promote(t.allocator).queryCapacity());
+    try t.expectEqualStrings("hello", previous.index.symbols.items[0].name(previous));
+    try t.expectEqual(1, previous.index.imports.items.len);
+    try t.expectEqual(2, previous.index.folds.at(1).?.last);
+    try t.expectEqual(previous.revision, previous.index.revision.?);
+}
+
+test "memory domains keep documents and parser pages separate across tab changes" {
+    const t = std.testing;
+    var manager: Memory = undefined;
+    var budgets = Memory.Budgets.initFill(4 << 20);
+    budgets.set(.background, 8);
+    manager.init(t.allocator, budgets);
+    {
+        var ws: Workspace = .{ .allocator = manager.allocator(.workspace), .io = t.io };
+        defer ws.deinit();
+        try ws.newDraft(.zig);
+        try ws.doc().insert("const first = 123;\n");
+        try ws.update();
+        const opened = manager.snapshot();
+        try t.expect(opened.get(.workspace).live != 0);
+        try t.expect(opened.get(.document).live > ws.doc().text().len);
+        try t.expect(opened.get(.scratch).live != 0);
+        try t.expectError(error.OutOfMemory, ws.doc().encodeAlloc(manager.allocator(.background)));
+        try t.expectEqual(opened.get(.document).live, manager.snapshot().get(.document).live);
+        try ws.newDraft(.zig);
+        try t.expectEqual(0, manager.snapshot().get(.scratch).live);
+        try t.expectEqualStrings("const first = 123;\n", ws.tabs.items[0].text());
+        try ws.close(0);
+        try t.expect(manager.snapshot().get(.document).live < opened.get(.document).live);
+    }
+    try manager.checkEmpty();
 }
 
 test "closing a tab preserves unrelated unsaved documents" {

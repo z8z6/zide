@@ -100,7 +100,7 @@ fn update(layer: *Layer, a: A, settings: m.Settings, mode: m.Mode, key: Str) !vo
     try mgr.refreshFor(layer.allocator, layer.output.build.io, Builds.scope(layer), mode, key);
 }
 pub fn attach(app: *App, mode: m.Mode) !void {
-    var tmp = std.heap.ArenaAllocator.init(app.allocator);
+    var tmp = app.scratchArena();
     defer tmp.deinit();
     const a = tmp.allocator();
     const layer = app.layer;
@@ -133,7 +133,7 @@ pub fn remove(layer: *Layer, mode: m.Mode, root: ?usize) !void {
 }
 
 pub fn submit(self: *Form, app: *App) !void {
-    var tmp = std.heap.ArenaAllocator.init(app.allocator);
+    var tmp = app.scratchArena();
     defer tmp.deinit();
     const a = tmp.allocator();
     const layer = app.layer;

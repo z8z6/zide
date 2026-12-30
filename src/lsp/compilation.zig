@@ -81,7 +81,7 @@ fn withPaths(a: Allocator, opts: Options, bytes: []const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeByte('[');
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     var comma = false;
     while (try input.peekNextTokenType() != .array_end) {

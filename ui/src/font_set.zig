@@ -6,7 +6,7 @@ const Draw = @import("zide_ui").Draw;
 const Set = @This();
 
 const Face = struct {
-    bytes: []u8,
+    mapping: std.Io.File.MemoryMap,
     font: Font,
     file: []const u8,
 
@@ -15,15 +15,25 @@ const Face = struct {
         for (names) |name| {
             const path = try std.fs.path.join(process.gpa, &.{ dir, "Fonts", name });
             defer process.gpa.free(path);
-            const bytes = std.Io.Dir.cwd().readFileAlloc(process.io, path, process.gpa, .limited(64 * 1024 * 1024)) catch |err| {
+            const file = std.Io.Dir.cwd().openFile(process.io, path, .{}) catch continue;
+            defer file.close(process.io);
+            const len = file.length(process.io) catch continue;
+            if (len == 0 or len > 64 * 1024 * 1024) continue;
+            // TrueType only borrows slices. Fault in the tables and glyphs that we
+            // actually use, especially for large CJK collections.
+            var mapping = file.createMemoryMap(process.io, .{
+                .len = @intCast(len),
+                .protection = .{ .read = true },
+                .populate = false,
+            }) catch |err| {
                 if (err == error.OutOfMemory) return err;
                 continue;
             };
-            const font = Font.open(bytes) catch {
-                process.gpa.free(bytes);
+            const font = Font.open(mapping.memory) catch {
+                mapping.destroy(process.io);
                 continue;
             };
-            return .{ .bytes = bytes, .font = font, .file = name };
+            return .{ .mapping = mapping, .font = font, .file = name };
         }
         return null;
     }
@@ -31,6 +41,7 @@ const Face = struct {
 
 const Slot = enum { cjk, regular, strong, mono, simhei, consolas, courier };
 const count = @typeInfo(Slot).@"enum".field_names.len;
+io: std.Io,
 faces: [count]?Face = @splat(null),
 variants: [count][3]?Face = @splat(@splat(null)),
 variants_loaded: [count]bool = @splat(false),
@@ -38,7 +49,7 @@ current: Draw.Fonts = .{},
 
 pub fn create(process: std.process.Init) !*Set {
     const self = try process.gpa.create(Set);
-    self.* = .{};
+    self.* = .{ .io = process.io };
     errdefer self.destroy(process.gpa);
     self.faces[@backingInt(Slot.cjk)] = try Face.load(process, &.{ "msyh.ttc", "simhei.ttf", "NotoSansSC-VF.ttf" }) orelse return error.NoSampleFont;
     self.faces[@backingInt(Slot.regular)] = try Face.load(process, &.{ "segoeui.ttf", "arial.ttf" });
@@ -49,9 +60,9 @@ pub fn create(process: std.process.Init) !*Set {
 }
 
 pub fn destroy(self: *Set, allocator: std.mem.Allocator) void {
-    for (self.faces) |face| if (face) |f| allocator.free(f.bytes);
-    for (self.variants) |group| {
-        for (group) |face| if (face) |f| allocator.free(f.bytes);
+    for (&self.faces) |*face| if (face.*) |*f| f.mapping.destroy(self.io);
+    for (&self.variants) |*group| {
+        for (group) |*face| if (face.*) |*f| f.mapping.destroy(self.io);
     }
     allocator.destroy(self);
 }

@@ -29,7 +29,7 @@ pub fn init(lang: syntax.Language, source: []const u8) Stream {
 pub fn next(self: *Stream) ?Token {
     const l = &self.lexer;
     while (true) {
-        if (l.next()) |token| {
+        if (l.nextStructural()) |token| {
             if (token.kind == .comment) continue;
             // PowerShell highlighting groups drive-qualified words. For a
             // declaration "class Child:Base", the colon is a separator.

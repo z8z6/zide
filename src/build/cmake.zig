@@ -82,7 +82,7 @@ pub fn readModel(a: A, io: Io, reply: Str, generated: *i128) !Model {
 fn fallback(a: A, io: Io, binary: Str) !m.Targets {
     // These manifests are useful before the first File API query. Mark
     // this list as provisional since generators also have synthetic targets.
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     const data = m.read(scratch.allocator(), io, binary, "CMakeFiles/TargetDirectories.txt", 32 << 20) catch return &.{};
     var names: std.StringHashMapUnmanaged(void) = .empty;
@@ -113,7 +113,7 @@ pub fn load(a: A, io: Io, binary: Str, cache: Cache) ![]m.Context {
         .projects = try a.dupe(u8, cache.projects),
         .configured = true,
     };
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     var list: std.ArrayList(m.Context) = .empty;
     var generated: i128 = 0;
@@ -187,7 +187,7 @@ fn object(a: A, io: Io, ctx: m.Context, item: m.Target) !Object {
     return m.decode(Object, a, try m.read(a, io, ctx.reply_dir, item.file, 64 << 20));
 }
 fn describePrograms(a: A, io: Io, ctx: m.Context, targets: []m.Target) !void {
-    var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var temp = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer temp.deinit();
     var budget: usize = 8 << 20;
     for (targets) |*t| {
@@ -221,10 +221,10 @@ pub fn executable(a: A, io: Io, ctx: m.Context, item: m.Target) !Str {
 /// live at a time. The returned rows start with direct owners, then consumers.
 pub fn related(a: A, io: Io, ctx: m.Context, file: Str) !m.Targets {
     if (ctx.reply_dir.len == 0) return error.NoCodeModel;
-    var tmp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var tmp = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer tmp.deinit();
     const mem = tmp.allocator();
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     var ids: std.StringHashMapUnmanaged(usize) = .empty;
     const n = ctx.targets.len;
@@ -280,7 +280,7 @@ pub fn tests(a: A, bytes: Str) !m.Targets {
             properties: []const struct { name: Str, value: std.json.Value = .null } = &.{},
         },
     };
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer arena.deinit();
     const data = try m.decode(Manifest, arena.allocator(), bytes);
     const rows = try a.alloc(m.Target, data.tests.len);
@@ -352,7 +352,7 @@ test "generated CTest commands recover names with spaces and reject ambiguous bi
 pub fn projectTests(a: A, io: Io, ctx: m.Context, bytes: Str) !m.Targets {
     const rows = try tests(a, bytes);
     if (ctx.reply_dir.len == 0 or rows.len == 0) return rows;
-    var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var temp = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer temp.deinit();
     const mem = temp.allocator();
     var files: std.StringHashMapUnmanaged(ProgramIndex) = .empty;
@@ -380,7 +380,7 @@ pub fn projectTests(a: A, io: Io, ctx: m.Context, bytes: Str) !m.Targets {
     }
     var missing = programs.count();
     if (missing == 0) return rows;
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     // Try conventional target names first. The second pass handles OUTPUT_NAME.
     var stems: std.StringHashMapUnmanaged(void) = .empty;

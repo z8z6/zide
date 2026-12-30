@@ -10,7 +10,7 @@ const Confirm = @import("confirmation.zig");
 const Allocator = std.mem.Allocator;
 
 fn one(app: *App, options: Picker.Options) !?[]u8 {
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const selected = (try Picker.pick(app, arena.allocator(), options)) orelse return null;
     const file = selected[0];

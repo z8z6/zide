@@ -172,7 +172,7 @@ pub fn draw(
         lighting.position = position;
         lighting.focused = true;
     }
-    try self.text.prepare(self.gpu, list, scale, target.extent);
+    try self.text.prepare(self.gpu, frame.buffer, list, scale, target.extent);
     const previous_gpu_ms = self.timer.start(self.gpu.device, frame.buffer);
     var draws: usize = if (blur) 3 else 1; // composite and both optional blur passes
     commands.transitionImage(frame.buffer, target.image.handle, Vulkan.color_range, commands.unused_image, commands.color_attachment);

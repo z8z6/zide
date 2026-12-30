@@ -51,7 +51,15 @@ pub fn init(gpu: *const Context, options: Options, pixels: []const u8) !Texture 
     const pixel_count = std.math.mul(usize, options.width, options.height) catch return error.InvalidTextureSize;
     const byte_count = std.math.mul(usize, pixel_count, options.format.bytesPerPixel()) catch return error.InvalidTextureSize;
     if (byte_count == 0 or pixels.len != byte_count) return error.InvalidTextureSize;
+    const texture = try initUndefined(gpu, options);
+    errdefer texture.deinit();
+    try texture.upload(gpu, pixels);
+    return texture;
+}
 
+/// The first recorded upload must initialize the image before sampling.
+pub fn initUndefined(gpu: *const Context, options: Options) !Texture {
+    if (options.width == 0 or options.height == 0) return error.InvalidTextureSize;
     const format = @backingInt(options.format);
     const usage = vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT;
     var image_properties: vk.VkImageFormatProperties = undefined;
@@ -104,7 +112,6 @@ pub fn init(gpu: *const Context, options: Options, pixels: []const u8) !Texture 
     const sampler = try support.create(vk.VkSampler, vk.vkCreateSampler, .{ device, &sampler_info, null }, "vkCreateSampler");
     errdefer vk.vkDestroySampler(device, sampler, null);
 
-    try upload(gpu, image.handle, extent, pixels);
     return .{
         .extent = .{ .width = options.width, .height = options.height },
         .image = image,
@@ -124,7 +131,7 @@ pub fn descriptorInfo(self: Texture) vk.VkDescriptorImageInfo {
     return .{ .sampler = self.sampler, .imageView = self.view, .imageLayout = sampled_layout };
 }
 
-fn upload(gpu: *const Context, image: vk.VkImage, extent: vk.VkExtent3D, pixels: []const u8) !void {
+fn upload(self: Texture, gpu: *const Context, pixels: []const u8) !void {
     const staging = try Buffer.init(gpu, .{
         .size = pixels.len,
         .usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -136,24 +143,34 @@ fn upload(gpu: *const Context, image: vk.VkImage, extent: vk.VkExtent3D, pixels:
     const commands = try Commands.init(gpu);
     defer commands.deinit();
     const buffer = try commands.begin();
+    self.recordUpload(buffer, staging.handle, &.{.{
+        .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+        .imageExtent = .{ .width = self.extent.width, .height = self.extent.height, .depth = 1 },
+    }}, .replace);
+    try commands.submitAndWait(gpu.queue);
+}
+
+/// The source buffer must outlive GPU execution. Patches preserve previously
+/// uploaded texels. A sparse first upload needs a cleared background.
+pub fn recordUpload(self: Texture, buffer: vk.VkCommandBuffer, source: vk.VkBuffer, copies: []const vk.VkBufferImageCopy, mode: enum { replace, clear, patch }) void {
+    std.debug.assert(copies.len > 0);
+    const image = self.image.handle;
     const transfer_dst: Commands.ImageState = .{
         .layout = vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         .stage = vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
         .access = vk.VK_ACCESS_TRANSFER_WRITE_BIT,
     };
-    Commands.transitionImage(buffer, image, support.color_range, .{
-        .layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
-        .stage = vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-    }, transfer_dst);
-    const copy: vk.VkBufferImageCopy = .{
-        .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
-        .imageExtent = extent,
-    };
-    vk.vkCmdCopyBufferToImage(buffer, staging.handle, image, transfer_dst.layout, 1, &copy);
-    Commands.transitionImage(buffer, image, support.color_range, transfer_dst, .{
+    const sampled: Commands.ImageState = .{
         .layout = sampled_layout,
         .stage = vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         .access = vk.VK_ACCESS_SHADER_READ_BIT,
-    });
-    try commands.submitAndWait(gpu.queue);
+    };
+    Commands.transitionImage(buffer, image, support.color_range, if (mode == .patch) sampled else Commands.unused_image, transfer_dst);
+    if (mode == .clear) {
+        const zero: vk.VkClearColorValue = .{ .float32 = @splat(0) };
+        vk.vkCmdClearColorImage(buffer, image, transfer_dst.layout, &zero, 1, &support.color_range);
+        Commands.transitionImage(buffer, image, support.color_range, transfer_dst, transfer_dst);
+    }
+    vk.vkCmdCopyBufferToImage(buffer, source, image, transfer_dst.layout, @intCast(copies.len), copies.ptr);
+    Commands.transitionImage(buffer, image, support.color_range, transfer_dst, sampled);
 }

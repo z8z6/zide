@@ -297,7 +297,7 @@ pub fn handle(app: *App, event: Win.Event) !void {
             app.status_drop = null;
             if (Action.same(.font_size, ctl.pressed)) app.layer.settings.cancelFont(&app.layer.view);
             if (ctl.pressed != null) app.layer.host.cancel();
-            if (ctl.pressed != null and ctl.pressed.? == .color_part) app.layer.colors_panel.cancel(app);
+            if (ctl.pressed) |pressed| if (pressed == .color_part or pressed == .color_opacity) app.layer.colors_panel.cancel(app);
             ctl.pressed = null;
         },
         .mouse_move => |mouse| {
@@ -456,6 +456,8 @@ fn wheelAt(app: *App, wheel: anytype) !void {
                 }
             }
             view.wheel_remainder = 0;
+            const audit = UI.Memory.audit(doc.allocator, .scroll, it.document().? == app.layer.ws.active);
+            defer audit.end();
             var local: @import("editor/view.zig") = .{ .font_size = view.font_size, .minimap = view.minimap, .focused = false };
             const v = if (it.document().? == app.layer.ws.active) view else &local;
             if (v == &local) try v.prepare(doc, b, 0, app.typography.zoom(), app.editor_options);
@@ -561,7 +563,7 @@ fn down(app: *App, p: ui.Point, shift: bool, link: bool) !void {
         .dock => |d| app.layer.host.press(&app.layer.frame.dock, d, p),
         .font_size => app.layer.settings.dragFont(&app.layer.view, p.x),
         .setting => |target| app.layer.settings.panel.press(target, p, shift),
-        .color_part => |part| app.layer.colors_panel.drag(app, part, p),
+        .color_part, .color_opacity => app.layer.colors_panel.drag(app, action, p),
         .pref_scroll => |area| app.preferenceScroll(area).press(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, true),
         .problems_scroll => app.layer.problems.scroll.press(p),
@@ -586,7 +588,7 @@ fn down(app: *App, p: ui.Point, shift: bool, link: bool) !void {
     }
     if (!app.window.capturePointer()) {
         if (action == .font_size) app.layer.settings.cancelFont(&app.layer.view);
-        if (action == .color_part) app.layer.colors_panel.cancel(app);
+        if (action == .color_part or action == .color_opacity) app.layer.colors_panel.cancel(app);
         ctl.pressed = null;
         app.layer.host.cancel();
     }
@@ -635,7 +637,7 @@ fn drag(app: *App, p: ui.Point, a: Action, shift: bool) void {
         .layer_surface => if (app.dragged) app.deck.orbit(dx),
         .font_size => app.layer.settings.dragFont(&app.layer.view, p.x),
         .setting => |target| app.layer.settings.panel.drag(target, p),
-        .color_part => |part| app.layer.colors_panel.drag(app, part, p),
+        .color_part, .color_opacity => app.layer.colors_panel.drag(app, a, p),
         .pref_scroll => |area| app.preferenceScroll(area).drag(p),
         .output_scroll => |axis| app.layer.output.scrollTo(axis, p, false),
         .problems_scroll => app.layer.problems.scroll.drag(p),
@@ -681,8 +683,8 @@ fn up(app: *App, p: ui.Point, shift: bool, control: bool) !void {
         app.window.releasePointer();
         return;
     }
-    if (pressed == .color_part and pressed.color_part != .hex) {
-        app.layer.colors_panel.drag(app, pressed.color_part, p);
+    if (pressed == .color_opacity or (pressed == .color_part and pressed.color_part != .hex)) {
+        app.layer.colors_panel.drag(app, pressed, p);
         ctl.pressed = null;
         app.window.releasePointer();
         ctl.keyboard = pressed;

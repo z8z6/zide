@@ -48,7 +48,7 @@ fn store(app: *App, change: Registry.Change) !void {
 
 fn config(app: *App) !void {
     const dir = app.layers.storage.dir(.config) orelse return error.MissingStateDirectory;
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const a = arena.allocator();
     const file = try std.fs.path.join(a, &.{ dir, Registry.filename });

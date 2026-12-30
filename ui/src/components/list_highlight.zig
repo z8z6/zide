@@ -90,6 +90,9 @@ pub const State = struct {
             return at;
         }
         const box = target orelse return null;
+        // Allow the persistent selection and simultaneous fading/hovering
+        // lists to coexist without growing the buffer mid-animation.
+        if (state.tracks.capacity == 0) state.tracks.ensureTotalCapacityPrecise(allocator, 8) catch {};
         try state.tracks.append(allocator, .{
             .key = key,
             .from = box,

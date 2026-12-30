@@ -64,7 +64,7 @@ pub fn input(layer: anytype, event: Scene.Gesture) void {
 }
 
 pub fn paint(layer: anytype, canvas: ui.Canvas, b: ui.Rect, app: anytype) !void {
-    try layer.ws.update();
+    try layer.ws.prepare();
     var scene = Scene.init(layer);
     scene.scheme = &app.code_colors;
     scene.tools = &app.language_settings.values;
@@ -92,7 +92,7 @@ pub fn paint(layer: anytype, canvas: ui.Canvas, b: ui.Rect, app: anytype) !void 
             if (c.interactive and !region.empty() and model.distributionPending()) app.surface.live_until = @max(app.surface.live_until, c.time + 0.06);
         } else if (kind == .sections) {
             try Binary.visualize(model, graph, region, show_info);
-        } else try cache.binary.paint(doc.uid, model, graph, region, kind.?, show_info);
+        } else try cache.binary.paint(scene.allocator, doc.uid, model, graph, region, kind.?, show_info);
         break :blk .{ .title = doc.name(), .detail = model.info.format.label() };
     } else if (provider(kind)) |impl|
         try impl.paint(scene, graph, region)

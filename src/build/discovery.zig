@@ -90,7 +90,7 @@ const Scanner = struct {
         if (!try self.exists(dir, "CMakeCache.txt")) return;
         const key = try m.normalized(self.tmp, dir);
         if (self.trees.contains(key)) return;
-        var tmp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        var tmp = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
         defer tmp.deinit();
         const bytes = m.read(tmp.allocator(), self.io, dir, "CMakeCache.txt", 16 << 20) catch return;
         const cache = cmake.Cache.parse(bytes);
@@ -352,7 +352,7 @@ pub fn scan(a: A, io: Io, scope: Scope) !m.Catalog {
         book.invalid_settings = true;
         book.warning = @errorName(err);
     }
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     var s: Scanner = .{ .a = a, .tmp = scratch.allocator(), .book = &book, .io = io };
     for (scope.roots) |root| {

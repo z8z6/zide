@@ -229,7 +229,7 @@ fn save(self: *Panel, app: *App, remove: bool) !void {
         try Launch.validate(profile);
         if (profile.key.len != 0 and book.find(profile.key) == null) return error.MissingBuildEntry;
     }
-    var scratch = std.heap.ArenaAllocator.init(app.allocator);
+    var scratch = app.scratchArena();
     defer scratch.deinit();
     const updated = try book.settings.profiles(self.kind).update(scratch.allocator(), self.original, if (remove) null else profile);
     try mgr.saveProfiles(self.kind, updated);
@@ -239,7 +239,7 @@ fn save(self: *Panel, app: *App, remove: bool) !void {
 }
 fn browse(self: *Panel, app: *App, is_program: bool) !void {
     const book = app.layer.builds.book() orelse return error.NoWorkspace;
-    var tmp = std.heap.ArenaAllocator.init(app.allocator);
+    var tmp = app.scratchArena();
     defer tmp.deinit();
     var initial = Launch.directory(tmp.allocator(), book, self.draft()) catch book.base;
     const dir = std.Io.Dir.cwd().statFile(app.process.io, initial, .{}) catch null;

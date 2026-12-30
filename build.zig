@@ -79,7 +79,7 @@ const WindowTests = struct {
             else => {},
         }
         switch (id) {
-            .lsp, .preferences, .editor, .reflection, .format, .llvm, .assets, .debugger, .frames, .navigation, .entries => useTools(b, run),
+            .lsp, .preferences, .editor, .reflection, .format, .llvm, .assets, .debugger, .frames, .memory, .idle, .navigation, .entries => useTools(b, run),
             else => {},
         }
         return run;
@@ -206,9 +206,20 @@ pub fn build(b: *std.Build) void {
     _ = windows.add(.lsp, "Check clangd and native JSON and Markdown in the editor");
 
     // Use the compiler's own source as a stable workload, never as a project root.
-    probe.root_module.addAnonymousImport("bench-unicode", .{
-        .root_source_file = std.Build.LazyPath.zig_lib.join(b.allocator, "std/unicode.zig") catch @panic("Out of memory"),
-    });
+    const edit_bench = b.addExecutable(.{ .name = "zide-bench-edit", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/bench_edit.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    edit_bench.root_module.addImport("zide_ui", ui.module("zide_ui"));
+    edit_bench.root_module.addImport("win", ui.module("win"));
+    const unicode = std.Build.LazyPath.zig_lib.join(b.allocator, "std/unicode.zig") catch @panic("Out of memory");
+    for ([_]*std.Build.Module{ probe.root_module, edit_bench.root_module }) |module|
+        module.addAnonymousImport("bench-unicode", .{ .root_source_file = unicode });
+    const edit_run = b.addRunArtifact(edit_bench);
+    edit_run.addPassthruArgs();
+    edit_run.has_side_effects = true;
+    b.step("bench-edit", "Measure edits, undo storage and reindexing on unicode.zig and optional source files").dependOn(&edit_run.step);
     b.step("bench-editor", "Compare native unicode.zig frames with and without the minimap").dependOn(&windows.create(.frames).step);
 
     const fixture_files = b.addWriteFiles();
@@ -282,6 +293,10 @@ pub fn build(b: *std.Build) void {
     _ = windows.add(.editor, "Verify autosave, wrapping, shortcuts, scrollbars and multi-row tabs");
     _ = windows.add(.reflection, "Preview Zig reflection across nested loops with Alt and inspect the result");
     _ = windows.add(.chrome, "Check title rotation, Git marks and Zig block shading in a native window");
+    _ = windows.add(.memory, "Verify allocation budgets, device tracking and performance panel snapshots");
+    const idle = windows.add(.idle, "Check idle allocations across timers, rendering and the memory panel");
+    if (b.option(bool, "idle-long", "Check the full process history and its wraparound in smoke-idle") orelse false)
+        idle.setEnvironmentVariable(Scenarios.spec(.idle).flag.?, "long");
     _ = windows.add(.format, "Verify global and language indentation, formatters, undo and stale results");
     const entries_window = windows.add(.entries, "Launch new Zig and C++ programs and tests from the editor and target browser");
     useDebugger(b, entries_window);
@@ -334,6 +349,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     }) });
+    build_exe.root_module.addImport("zide_ui", ui.module("zide_ui"));
     const build_run = b.addRunArtifact(build_exe);
     build_run.setCwd(b.path("."));
     build_run.has_side_effects = true;

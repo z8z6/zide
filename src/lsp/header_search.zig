@@ -120,7 +120,7 @@ fn children(self: *Search, item: Item, source: []const u8, scratch: Allocator) !
 pub fn find(ctx: background.Context, files: []const sources.File, roots: Settings.Paths, headers: Settings.Paths, name: []const u8) !?Location {
     if (headers.len == 0) return null;
     var search = Search{ .ctx = ctx, .files = files, .roots = roots };
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     const temp = scratch.allocator();
     for (headers) |h| {
@@ -136,7 +136,7 @@ pub fn find(ctx: background.Context, files: []const sources.File, roots: Setting
 /// Start at an exact translated header, rather than guessing by basename.
 pub fn fromFile(ctx: background.Context, files: []const sources.File, roots: Settings.Paths, header: []const u8, name: []const u8) !?Location {
     var search = Search{ .ctx = ctx, .files = files, .roots = roots };
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(@import("zide_ui").Memory.temporary());
     defer scratch.deinit();
     const dir = path.dirname(header) orelse return null;
     if (!try search.candidate(dir, path.basename(header), 0, scratch.allocator())) return null;

@@ -124,11 +124,11 @@ pub fn apply(self: *const Plan, ws: *Workspace) !void {
         if (ws.findTab(file.path)) |index| {
             const d = &ws.tabs.items[index];
             if (file.uid == null) {
-                if (!d.isText() or d.dirty() or !std.mem.eql(u8, disk, file.before) or !std.mem.eql(u8, d.original, disk)) return error.FileChanged;
+                if (!d.isText() or d.dirty() or !std.mem.eql(u8, disk, file.before) or !std.mem.eql(u8, d.originalBytes(), disk)) return error.FileChanged;
                 const after = try Doc.init(a, file.path, file.after);
                 file.* = .{ .path = file.path, .before = d.text(), .after = after.text(), .revision = d.revision, .uid = d.uid };
             }
-            if (d.uid != file.uid or d.revision != file.revision or !std.mem.eql(u8, d.text(), file.before) or !std.mem.eql(u8, d.original, disk) or d.autosave.job != null) return error.FileChanged;
+            if (d.uid != file.uid or d.revision != file.revision or !std.mem.eql(u8, d.text(), file.before) or !std.mem.eql(u8, d.originalBytes(), disk) or d.autosave.job != null) return error.FileChanged;
         } else if (file.uid != null or !std.mem.eql(u8, disk, file.before)) return error.FileChanged;
     }
     for (staged, 0..) |file, i| {

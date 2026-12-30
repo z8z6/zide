@@ -122,7 +122,12 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
         .remote => try layer.hub.paint(area, b, &app.remotes, layer.ws.remote()),
         .terminal => try layer.terminal.paint(area, b, c.interactive and app.surface.focused and app.overlay.mode == .none, Terminal.map),
         .graph => try Graph.paint(layer, area, b, app),
-        .performance => try app.monitor.paint(area, b, .{ .pause = .cmd(.pause_metrics), .reset = .cmd(.reset_metrics) }),
+        .performance => try app.monitor.paint(area, b, .{
+            .pause = .cmd(.pause_metrics),
+            .reset = .cmd(.reset_metrics),
+            .pages = .{ .overview = .{ .metrics_page = .overview }, .memory = .{ .metrics_page = .memory } },
+            .inspect = .block,
+        }),
         .settings => try layer.settings.paint(area, b, layer, app),
         .code_colors => try layer.colors_panel.paint(area, b, &app.code_colors, layer.ws.doc().index.lang),
         .language_paths => try layer.language_panel.paint(area, b, &app.language_settings, &app.formatters),
@@ -155,10 +160,15 @@ fn paintGroup(app: *App, c: ui.Canvas, layer: *Layer, id: Dock.Id, dt: f32) !voi
                 } else try @import("editor/start_page.zig").paint(area, b, &app.keymap);
                 break :editor;
             }
-            try source.index.update(source);
+            try source.index.prepare(source);
             // Preparing a view clamps its scroll offsets and consumes reveal.
             // Keep those pending changes on the real document until activation.
             const doc = if (c.interactive) source else blk: {
+                // A publication can dirty the hint projection without a
+                // text edit. Update the owner before borrowing its buffers
+                // in a preview with a different allocator.
+                source.zig_preview.enabled = app.editor_options.zig_notes and source.index.lang == .zig;
+                try source.zig_preview.update(source);
                 const copy = try c.scratch.create(@TypeOf(source.*));
                 copy.* = source.*;
                 // A layer preview may be narrower than the mounted editor.
@@ -278,7 +288,7 @@ pub fn redraw(app: *App, width: u32, height: u32, now: f32) !void {
     app.scale = s.scale;
     const b = c.clip;
     const m = &app.layer.frame.dock;
-    try app.layer.ws.update();
+    try app.layer.ws.prepare();
     configureChrome(app, &app.chrome, app.layer);
     var captured: ?*Layer = null;
     if (s.group) |id| {

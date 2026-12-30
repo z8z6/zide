@@ -25,6 +25,20 @@ pub fn offsetAtFrom(bytes: []const u8, start_column: usize, column: usize) usize
 pub const Tabs = struct {
     size: u8 = tab_size,
 
+    // Most source text is one cell per byte. Stop before a tab or a UTF-8
+    // sequence so that the general path still owns all variable-width cases.
+    fn plainPrefix(bytes: []const u8) usize {
+        const Block = @Vector(16, u8);
+        var i: usize = 0;
+        while (i + 16 <= bytes.len) : (i += 16) {
+            const block: Block = bytes[i..][0..16].*;
+            if (@reduce(.Or, block >= @as(Block, @splat(128))) or
+                @reduce(.Or, block == @as(Block, @splat('\t')))) break;
+        }
+        while (i < bytes.len and bytes[i] < 128 and bytes[i] != '\t') i += 1;
+        return i;
+    }
+
     pub fn advance(self: Tabs, cp: u21, column: usize) usize {
         const step = @max(self.size, 1);
         return switch (cp) {
@@ -38,7 +52,13 @@ pub const Tabs = struct {
     pub fn width(self: Tabs, bytes: []const u8, start: usize) usize {
         var col = start;
         var it = std.unicode.Utf8View.initUnchecked(bytes).iterator();
-        while (it.nextCodepoint()) |cp| col += self.advance(cp, col);
+        while (it.i < bytes.len) {
+            if (bytes[it.i] < 128 and bytes[it.i] != '\t') {
+                const count = plainPrefix(bytes[it.i..]);
+                col += count;
+                it.i += count;
+            } else col += self.advance(it.nextCodepoint().?, col);
+        }
         return col - start;
     }
 
@@ -52,6 +72,13 @@ pub const Tabs = struct {
         var col = start_column;
         var it = std.unicode.Utf8View.initUnchecked(bytes).iterator();
         while (it.i < bytes.len) {
+            if (bytes[it.i] < 128 and bytes[it.i] != '\t') {
+                const count = plainPrefix(bytes[it.i..][0..@min(bytes.len - it.i, (column -| col) +| 1)]);
+                if (column < col + count) return it.i + (column -| col);
+                col += count;
+                it.i += count;
+                continue;
+            }
             const start = it.i;
             const n = self.advance(it.nextCodepoint().?, col);
             if (column < col + (n + 1) / 2) return start;
@@ -60,6 +87,29 @@ pub const Tabs = struct {
         return bytes.len;
     }
 };
+
+test "cell counts and hit testing agree with scalar UTF-8 across block boundaries" {
+    for ([_]u8{ 0, 2, 4, 8 }) |step| {
+        const tabs: Tabs = .{ .size = step };
+        const text = "abcdefghijklmnopqrstuvwxyz012345\t中e\u{301}😀abcdefghijklmnopqrst\u{200b}尾\tend";
+        for (0..33) |skip| {
+            const bytes = text[skip..];
+            var it = std.unicode.Utf8View.initUnchecked(bytes).iterator();
+            var col = skip;
+            while (it.i < bytes.len) {
+                const start = it.i;
+                const n = tabs.advance(it.nextCodepoint().?, col);
+                for (0..n) |i| {
+                    const expected = if (i < (n + 1) / 2) start else it.i;
+                    try std.testing.expectEqual(expected, tabs.offsetAtFrom(bytes, skip, col + i));
+                }
+                col += n;
+            }
+            try std.testing.expectEqual(col - skip, tabs.width(bytes, skip));
+            try std.testing.expectEqual(bytes.len, tabs.offsetAtFrom(bytes, skip, col));
+        }
+    }
+}
 
 pub fn prev(bytes: []const u8, pos: usize) usize {
     var i = pos -| 1;

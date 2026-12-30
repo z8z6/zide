@@ -220,12 +220,13 @@ pub fn poll(self: *Lines, io: Io, env: *const Env, doc: *const Doc, now: u64) !b
     }
     if (now < self.due) return changed;
     self.due = now + 3000;
-    const job = try a.create(Job);
-    job.* = .{ .io = io, .arena = .init(a), .revision = doc.revision, .snapshot = "", .base = self.base, .path = "" };
+    const jobs = @import("zide_ui").Memory.select(a, .background);
+    const job = try jobs.create(Job);
+    job.* = .{ .io = io, .arena = .init(jobs), .revision = doc.revision, .snapshot = "", .base = self.base, .path = "" };
     errdefer job.destroy();
     job.path = try job.arena.allocator().dupe(u8, doc.path);
     job.snapshot = try job.arena.allocator().dupe(u8, doc.text());
-    var child = if (self.path == null) try env.clone(a) else null;
+    var child = if (self.path == null) try env.clone(jobs) else null;
     errdefer if (child) |*e| e.deinit();
     job.future = try io.concurrent(Job.run, .{ job, child });
     self.job = job;

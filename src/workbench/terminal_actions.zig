@@ -50,7 +50,7 @@ pub fn activate(app: *App, action: Component.Action) !void {
 }
 
 pub fn connect(app: *App, c: Connection) !void {
-    var arena = std.heap.ArenaAllocator.init(app.allocator);
+    var arena = app.scratchArena();
     defer arena.deinit();
     const a = arena.allocator();
     const title = try std.fmt.allocPrint(a, "{s} · {s}", .{ c.profile.transport(), c.profile.name });

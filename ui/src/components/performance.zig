@@ -5,6 +5,8 @@ const shared = @import("../i18n.zig").shared;
 const std = @import("std");
 const Win = @import("win");
 const metrics = @import("../metrics.zig");
+const Memory = @import("../memory.zig");
+const MemoryTable = @import("memory_table.zig");
 const ui = @import("controls.zig");
 const Monitor = @This();
 const Rect = ui.Rect;
@@ -13,7 +15,9 @@ const rect = ui.rect;
 const f = ui.f;
 const right = ui.right;
 const bottom = ui.bottom;
+pub const Page = enum { overview, memory };
 const Data = struct {
+    memory: ?Memory.Snapshot = null,
     frames: metrics.FrameHistory = .{},
     process: metrics.ProcessHistory = .{},
     summary: metrics.Summary = .{},
@@ -23,6 +27,8 @@ const Data = struct {
 };
 live: Data = .{},
 held: ?Data = null,
+memory_source: ?*Memory = null,
+page: Page = .overview,
 spectrum: @import("audio_spectrum.zig") = .{},
 next_summary: u64 = 0,
 next_process: u64 = 0,
@@ -34,16 +40,32 @@ pub fn pause(self: *Monitor) void {
     if (self.held != null) self.held = null else self.held = self.live;
 }
 pub fn clear(self: *Monitor) void {
-    self.live = .{};
+    self.live = .{
+        .windows = self.live.windows,
+        .resolution = self.live.resolution,
+        .present_mode = self.live.present_mode,
+    };
     self.held = null;
+    if (self.memory_source) |source| {
+        source.resetStats();
+        self.live.memory = source.snapshot();
+    }
     self.next_process = 0;
     self.next_summary = 0;
+}
+
+pub fn selectPage(self: *Monitor, page: Page) void {
+    if (self.page == page) return;
+    self.page = page;
+    self.scroll = 0;
+    if (self.memory_source) |source| self.live.memory = source.snapshot();
 }
 /// Native adapter. A different host can push its own metrics.Process
 /// samples to live.process and call summarize() on its own clock.
 pub fn update(self: *Monitor, now_ms: u64, windows: usize, usage: *Win.ProcessUsage) bool {
     if (now_ms >= self.next_process) {
         self.next_process = now_ms + 500;
+        if (self.memory_source) |source| self.live.memory = source.snapshot();
         const counters = Win.ProcessUsage.memory();
         self.live.process.push(.{
             .time_ms = now_ms,
@@ -115,7 +137,12 @@ pub fn status(self: *const Monitor, c: anytype, r: Rect, active: bool, action: @
     try item.paint(c, r, action);
 }
 pub fn Actions(comptime Action: type) type {
-    return struct { pause: Action, reset: Action };
+    return struct {
+        pause: Action,
+        reset: Action,
+        pages: ?struct { overview: Action, memory: Action } = null,
+        inspect: ?Action = null,
+    };
 }
 pub fn paint(self: *Monitor, canvas: anytype, b: Rect, actions: Actions(@TypeOf(canvas).ActionType)) !void {
     const data = if (self.held) |*d| d else &self.live;
@@ -127,16 +154,32 @@ pub fn paint(self: *Monitor, canvas: anytype, b: Rect, actions: Actions(@TypeOf(
     const paused = self.held != null;
     try c.fill(rect(b.x + 13, y + 12, 6, 6), if (paused) colors.gold else colors.success, 3);
     const state = if (paused) translate(.paused) else translate(.live);
-    try c.strong(rect(b.x + 25, y, 52, 31), state, 11.9, colors.ink);
-    if (b.width >= 380) {
-        try c.vline(b.x + 78, y + 8, 15, colors.edge);
-        try c.label(rect(b.x + 92, y, b.width - 169, 31), try c.formatText(shared.message(.main_windows), .{ data.resolution[0], data.resolution[1], data.windows }), 11.6, colors.sub);
+    const pages = if (data.memory != null) actions.pages else null;
+    const compact = pages != null and b.width < 325;
+    if (!compact) try c.strong(rect(b.x + 25, y, 52, 31), state, 11.9, colors.ink);
+    var start: f32 = 78;
+    if (pages) |tabs| {
+        const offset: f32 = if (compact) 25 else 77;
+        const width = std.math.clamp(b.width - offset - 68, 0, 176);
+        const icons = width < 139;
+        try c.segments(rect(b.x + offset, y + 3, width, 25), &.{
+            .{ .label = if (icons) "" else translate(.mem_overview), .icon = if (icons) .pulse else null, .action = tabs.overview, .tip = translate(.mem_overview) },
+            .{ .label = if (icons) "" else translate(.mem_modules), .icon = if (icons) .memory else null, .action = tabs.memory, .tip = translate(.mem_page_tip) },
+        }, @backingInt(self.page));
+        start = offset + width + 10;
     }
-    if (b.width > 505) try c.label(rect(b.x + 336, y, 83, 31), data.present_mode, 11.6, colors.sub);
-    if (b.width > 808) try c.label(rect(b.x + 421, y, b.width - 503, 31), self.gpu_name, 11.6, colors.muted);
+    if (b.width >= start + 302 and data.resolution[0] != 0 and data.resolution[1] != 0) {
+        try c.vline(b.x + start, y + 8, 15, colors.edge);
+        try c.label(rect(b.x + start + 14, y, @min(244, b.width - start - 78), 31), try c.formatText(shared.message(.main_windows), .{ data.resolution[0], data.resolution[1], data.windows }), 11.6, colors.sub);
+    }
+    if (b.width > start + 427) try c.label(rect(b.x + start + 258, y, 83, 31), data.present_mode, 11.6, colors.sub);
+    if (b.width > start + 730) try c.label(rect(b.x + start + 343, y, b.width - start - 425, 31), self.gpu_name, 11.6, colors.muted);
     try c.flatTool(rect(right(b) - 62, y + 3, 26, 25), actions.pause, if (paused) .play else .pause, if (paused) translate(.resume_label) else translate(.pause_updates), paused);
-    try c.flatTool(rect(right(b) - 33, y + 3, 26, 25), actions.reset, .refresh, translate(.clear_history), false);
+    try c.flatTool(rect(right(b) - 33, y + 3, 26, 25), actions.reset, .refresh, if (pages != null) translate(.mem_counters_reset) else translate(.clear_history), false);
     const body = rect(b.x, y + 31, b.width, b.height - 31);
+    if (body.empty()) return;
+    if (self.page == .memory) if (data.memory) |*snapshot|
+        return MemoryTable.paint(c.clipped(body), body, snapshot, &self.scroll, actions.inspect);
     const columns: usize = if (b.width >= 786) 3 else if (b.width >= 510) 2 else 1;
     const rows: usize = if (columns == 3) 1 else if (columns == 2) 2 else 3;
     const h = @max(156, @floor(body.height / f(rows)));
@@ -191,7 +234,8 @@ fn chart(c: anytype, data: *const Data, b: Rect, memory: bool) !void {
     const s = data.summary;
     const chart_h = @min(440, b.height - 82);
     const chart_box = rect(x, b.y + 35, width, chart_h);
-    const n = if (memory) data.process.len else @min(data.frames.samples.len, @min(180, ui.index(chart_box.width)));
+    const capacity = if (memory) metrics.ProcessHistory.capacity else @min(180, ui.index(chart_box.width));
+    const n = if (memory) data.process.len else @min(data.frames.samples.len, capacity);
     const area = chart_box.inset(3);
     const caption = if (memory) translate(.memory_working_set) else translate(.main_frame_time);
     try c.strong(rect(x, b.y + 2, width - 102, 31), caption, 12, colors.sub);
@@ -199,8 +243,9 @@ fn chart(c: anytype, data: *const Data, b: Rect, memory: bool) !void {
     try c.paintStyle(chart_box, c.style(.chart), 0);
     for (1..4) |i| try c.hline(area.x, area.y + f(i) * area.height * 0.25, area.width, c.tone(0x272727, 0xdce2ed));
     for (1..8) |i| try c.vline(area.x + f(i) * area.width * 0.125, area.y, area.height, c.tone(0x202020, 0xe7ecf3));
-    const values = try c.scratch.alloc(f32, n);
-    const secondary = try c.scratch.alloc(f32, if (memory) n else 0);
+    // Keep the same arena footprint as the process history fills over a minute.
+    const values = (try c.scratch.alloc(f32, capacity))[0..n];
+    const secondary = if (memory) (try c.scratch.alloc(f32, capacity))[0..n] else values[0..0];
     const nan = std.math.nan(f32);
     var peak: f32 = if (memory) 1 else @max(2, s.p95_ms);
     for (0..n) |i| {
@@ -286,9 +331,10 @@ pub fn strip(self: *const Monitor, c: anytype, r: Rect, remote: ?*const metrics.
     }
 }
 fn trace(history: *const metrics.ProcessHistory, c: anytype, r: Rect, memory: bool, tone: Color) !void {
-    const n = @min(96, history.len);
+    const capacity = @min(96, metrics.ProcessHistory.capacity);
+    const n = @min(capacity, history.len);
     if (n == 0) return;
-    const values = try c.scratch.alloc(f32, n);
+    const values = (try c.scratch.alloc(f32, capacity))[0..n];
     var lo = std.math.inf(f32);
     var hi: f32 = 0;
     for (values, 0..) |*v, i| {

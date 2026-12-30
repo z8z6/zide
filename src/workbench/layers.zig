@@ -226,7 +226,7 @@ pub fn add(self: *Stack, process: std.process.Init, source: Source) !*Layer {
     errdefer a.destroy(p);
     p.* = .{ .slot = slot, .ordinal = 0, .allocator = a, .arena = .init(a), .ws = undefined, .frame = undefined, .output = .init(a, process.io), .styles = undefined, .session = undefined };
     errdefer p.arena.deinit();
-    p.debug_session = .init(a, process.io, process.environ_map);
+    p.debug_session = .init(@import("zide_ui").Memory.select(a, .background), process.io, process.environ_map);
     errdefer p.debug_session.deinit();
     p.ws = switch (source) {
         .startup => try Workspace.init(process, self.storage.dir(.config)),

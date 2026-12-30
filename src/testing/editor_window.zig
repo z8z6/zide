@@ -834,7 +834,10 @@ pub fn exercise(app: *App, resize: anytype) !void {
         },
         46 => {
             const o = &app.overlay;
-            if (o.mode != .search or o.scope != .files or o.count <= 10 or o.selected != 1) return error.BadGlobalSearch;
+            if (o.mode != .search or o.scope != .files or o.count <= 10 or o.selected != 1) {
+                std.debug.print("Global search: {s} {s} [{s}], {d} results, selection {d}\n", .{ @tagName(o.mode), @tagName(o.scope), o.value(), o.count, o.selected });
+                return error.BadGlobalSearch;
+            }
             if (o.bounds.width < 740 or o.bounds.height < 510) return error.SearchTooSmall;
             try events.checkInputCaret(s, o.bounds);
             try snapshot(app, "search-everywhere");

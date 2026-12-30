@@ -80,6 +80,10 @@ pub const Request = union(enum) {
             else => false,
         };
     }
+
+    fn periodic(self: Request) bool {
+        return self == .stats or (self == .index and self.index == .watch);
+    }
 };
 const Result = union(enum) { tree: files.Tree, text: []const u8, saved, search: files.Results, language: lsp.Answer, semantic: ?Tokens.Result, stats: Stats, unchanged };
 pub const Task = struct {
@@ -95,6 +99,40 @@ pub const Task = struct {
         a.destroy(self);
     }
 };
+
+// Only one poll runs at a time. Recycle its JSON scratch after the UI has
+// consumed the result. Search, language and file results may outlive the job.
+const PollStorage = struct {
+    spare: ?*Task = null,
+
+    fn take(self: *PollStorage, a: Allocator, req: Request) !*Task {
+        if (req.periodic()) {
+            if (self.spare) |job| {
+                self.spare = null;
+                const arena = job.arena;
+                job.* = .{ .arena = arena, .request = req };
+                return job;
+            }
+        }
+        const job = try a.create(Task);
+        job.* = .{ .arena = .init(@import("zide_ui").Memory.select(a, .background)), .request = undefined };
+        errdefer job.destroy(a);
+        job.request = try req.clone(job.arena.allocator());
+        return job;
+    }
+
+    fn put(self: *PollStorage, a: Allocator, job: *Task) void {
+        if (job.request.periodic() and self.spare == null and job.arena.queryCapacity() <= 32 * 1024 and job.arena.reset(.retain_capacity)) {
+            self.spare = job;
+        } else job.destroy(a);
+    }
+
+    fn deinit(self: *PollStorage, a: Allocator) void {
+        if (self.spare) |job| job.destroy(a);
+        self.spare = null;
+    }
+};
+
 const Backend = union(enum) {
     sftp: *Sftp,
     agent: *Agent,
@@ -121,6 +159,7 @@ retries: u8 = 0,
 rules: []const Forward,
 tunnels: [32]Tunnel = @splat(.{}),
 queue: [8]*Task = undefined,
+poll_storage: PollStorage = .{},
 len: usize = 0,
 future: ?std.Io.Future(void) = null,
 canceled: bool = false,
@@ -169,6 +208,7 @@ pub fn destroy(self: *Remote) void {
     self.a.destroy(self);
 }
 fn closeChannels(self: *Remote) void {
+    self.poll_storage.deinit(self.a);
     self.highlight = null;
     if (self.language) |item| item.destroy();
     self.language = null;
@@ -237,16 +277,18 @@ pub fn submit(self: *Remote, req: Request) !void {
     if (req.mutating() and self.state != .online) return error.RemoteBusy;
     if (self.len == self.queue.len) return error.RemoteBusy;
     if (req == .save and self.saving(req.save.uid)) return error.RemoteSavePending;
-    const job = try self.a.create(Task);
-    errdefer self.a.destroy(job);
-    job.* = .{ .arena = .init(self.a), .request = undefined };
-    errdefer job.arena.deinit();
-    job.request = try req.clone(job.arena.allocator());
+    const job = try self.poll_storage.take(self.a, req);
+    errdefer job.destroy(self.a);
     self.queue[self.len] = job;
     self.len += 1;
     errdefer self.len -= 1;
     if (self.len == 1) try self.launch();
 }
+
+pub fn release(self: *Remote, task: *Task) void {
+    if (self.state == .online) self.poll_storage.put(self.a, task) else task.destroy(self.a);
+}
+
 fn launch(self: *Remote) !void {
     const task = self.queue[0];
     task.started = win.GetTickCount64();
@@ -254,6 +296,8 @@ fn launch(self: *Remote) !void {
 }
 fn worker(self: *Remote, task: *Task) void {
     defer task.done.store(true, .release);
+    const temporary = @import("zide_ui").Memory.bindTemporary(self.a);
+    defer temporary.end();
     const start = std.Io.Clock.awake.now(self.io);
     task.result = self.execute(task);
     const ns = start.durationTo(std.Io.Clock.awake.now(self.io)).toNanoseconds();
@@ -420,4 +464,40 @@ pub fn poll(self: *Remote, now: u64) !?*Task {
         }
     }
     return null;
+}
+
+test "idle remote sampling and unchanged scans recycle one bounded task" {
+    const t = std.testing;
+    const proto = @import("../agent/protocol.zig");
+    var meter = t.FailingAllocator.init(t.allocator, .{});
+    const a = meter.allocator();
+    var storage: PollStorage = .{};
+    defer storage.deinit(a);
+    var warm: usize = 0;
+    for (0..110) |i| {
+        const scan = i % 5 == 0;
+        const task = try storage.take(a, if (scan) .{ .index = .watch } else .stats);
+        defer storage.put(a, task);
+        try t.expect(!task.done.load(.acquire) and task.stats == null);
+        const scratch = task.arena.allocator();
+        const stats: Stats = .{ .total_ticks = i };
+        const response = proto.Response{
+            .index = if (scan) .{ .first = 1, .removed = 0, .insert = &.{}, .truncated = false } else null,
+            .stats = stats,
+        };
+        const bytes = try proto.encode(scratch, response);
+        task.stats = (try proto.decode(proto.Response, scratch, bytes)).stats;
+        try t.expectEqual(stats, task.stats.?);
+        task.done.store(true, .release);
+        if (i == 9) warm = meter.allocated_bytes;
+    }
+    try t.expectEqual(warm, meter.allocated_bytes);
+    const busy = try storage.take(a, .{ .search = "example" });
+    storage.put(a, busy);
+    try t.expect(storage.spare != null);
+    const large = try storage.take(a, .{ .index = .watch });
+    _ = try large.arena.allocator().alloc(u8, 96 * 1024);
+    storage.put(a, large);
+    try t.expect(storage.spare == null);
+    try t.expectEqual(meter.allocated_bytes, meter.freed_bytes);
 }

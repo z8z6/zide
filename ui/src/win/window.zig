@@ -461,13 +461,15 @@ fn windowProc(hwnd: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win
         },
         win.WM_IME_COMPOSITION => {
             if (!self.ime.active) return win.DefWindowProcW(hwnd, message, wparam, lparam);
-            const result = self.ime.readComposition(hwnd, @bitCast(lparam)) catch {
+            const allocator = self.ime.allocator;
+            var committed: Ime.Text = .{};
+            defer committed.clear(allocator);
+            const result = self.ime.readComposition(hwnd, @bitCast(lparam), &committed) catch {
                 // Preserve the IME's own commit path if no context is available.
                 self.ime.finish();
                 self.requestRedraw();
                 return win.DefWindowProcW(hwnd, message, wparam, lparam);
             };
-            defer Ime.freeResult(result);
             if (result.len != 0) self.emit(.{ .ime_commit = result });
             self.requestRedraw();
         },

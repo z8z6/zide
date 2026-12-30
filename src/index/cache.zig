@@ -6,6 +6,7 @@ const Atomic = @import("../storage/atomic.zig");
 const Index = @import("../editor/file_index.zig");
 const Folders = @import("../editor/folders.zig");
 const Allocator = std.mem.Allocator;
+const Memory = @import("zide_ui").Memory;
 const Dir = std.Io.Dir;
 const magic = "ZIDEIDX4";
 const header_size = magic.len + 4 + 8;
@@ -26,8 +27,9 @@ pub fn save(a: Allocator, io: std.Io, file: []const u8, index: *const Index) !vo
     var size: usize = header_size;
     for (index.entries()) |*e| size += 4 + e.name().len;
     if (size > max_size) return;
-    const bytes = try a.alloc(u8, size);
-    defer a.free(bytes);
+    const scratch = Memory.select(a, .scratch);
+    const bytes = try scratch.alloc(u8, size);
+    defer scratch.free(bytes);
     @memcpy(bytes[0..magic.len], magic);
     std.mem.writeInt(u32, bytes[8..12], @intCast(index.entries().len), .little);
     var pos: usize = header_size;
@@ -45,8 +47,9 @@ pub fn save(a: Allocator, io: std.Io, file: []const u8, index: *const Index) !vo
 }
 
 pub fn load(a: Allocator, io: std.Io, file: []const u8, folders: *const Folders) !Index {
-    const bytes = try Dir.cwd().readFileAlloc(io, file, a, .limited(max_size));
-    defer a.free(bytes);
+    const scratch = Memory.select(a, .scratch);
+    const bytes = try Dir.cwd().readFileAlloc(io, file, scratch, .limited(max_size));
+    defer scratch.free(bytes);
     return decode(a, bytes, folders);
 }
 

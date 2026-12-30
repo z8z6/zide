@@ -202,6 +202,19 @@ pub const List = struct {
         self.commands.clearRetainingCapacity();
     }
 
+    /// The first view often arrives before syntax colors, diagnostics or
+    /// inlay hints split its text into shorter runs. Allow room for a second
+    /// set of runs once, using the actual window rather than a global size.
+    pub fn initialCapacity(observed: usize) usize {
+        return @max(observed, @min(4096, observed *| 2));
+    }
+
+    pub fn reserveRuns(self: *List) void {
+        // Reservation is optional. If the budget is tight, later appends
+        // can still use all of the space the window has already acquired.
+        self.commands.ensureTotalCapacityPrecise(self.allocator, initialCapacity(self.commands.items.len)) catch {};
+    }
+
     pub fn setAppearance(self: *List, value: Appearance) void {
         self.theme = value.theme;
         self.render_style = value.render_style;

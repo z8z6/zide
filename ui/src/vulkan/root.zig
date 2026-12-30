@@ -22,4 +22,5 @@ pub const isSrgb = support.isSrgb;
 
 test {
     _ = Swapchain;
+    _ = MaskTexture;
 }
